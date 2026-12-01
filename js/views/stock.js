@@ -11,7 +11,10 @@ import {
 import { sortable, commitOrder, afterDrag, ICON_GRIP } from '../sortable.js';
 
 // пошук і фільтр запамʼятовуються в межах сесії
-const ui = { q: '', cat: '', low: false, archived: false, trash: false, order: false };
+const ui = { q: '', cat: '', low: false, archived: false, trash: false, order: false, catsOpen: false };
+// на вузькому екрані фішки категорій згортаються до стількох рядків (кнопка «Ще N ▾»)
+const CHIP_ROWS = 3;
+const NARROW = matchMedia('(max-width: 600px)');
 // режим «Порядок» діє лише на екрані залишків: пішли з нього — вимкнувся
 addEventListener('hashchange', () => { if (location.hash !== '#/stock') ui.order = false; });
 
@@ -35,10 +38,11 @@ export function viewStock(ctx) {
       <div class="search"><input type="search" id="q" placeholder="Пошук: назва, код, категорія, місце" value="${esc(ui.q)}" autocomplete="off"></div>
       <button class="icon-btn big" id="scan" title="Сканувати" aria-label="Сканувати">${ICON_SCAN}</button>
     </div>
-    <div class="chips" id="chips">
+    <div class="chips wrap" id="chips">
       <button class="chip${plain ? ' on' : ''}" data-cat="">Усі</button>
       ${lowCount ? `<button class="chip warn${ui.low ? ' on' : ''}" data-low>Мало: ${lowCount}</button>` : ''}
-      ${cats.map((c) => `<button class="chip${ui.cat === c ? ' on' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}
+      ${cats.map((c) => `<button class="chip${ui.cat === c ? ' on' : ''}" data-cat="${esc(c)}" title="${esc(c)}">${esc(c)}</button>`).join('')}
+      <button class="chip more-chip" data-more hidden></button>
       ${state.trashItems.length && can('stock.delete') ? `<button class="chip trash-chip${ui.trash ? ' on' : ''}" data-trash>Кошик · ${state.trashItems.length}</button>` : ''}
     </div>
     <div id="list" class="list"></div>
@@ -103,9 +107,39 @@ export function viewStock(ctx) {
     if (r?.kind === 'item') { ui.q = ''; go(`#/item/${r.item.id}`); }
     else if (r?.kind === 'unit') { ui.q = ''; go(`#/order/${r.order.id}?unit=${r.unit.id}`); }
   });
-  ctx.main.querySelector('#chips').addEventListener('click', (e) => {
+  // Згортання фішок на телефоні: категорії з кінця ховаються, доки все (разом із кнопкою «Ще N ▾»
+  // і «Кошиком») не вміститься в CHIP_ROWS рядків; вибрана категорія лишається видимою. На ПК видно всі.
+  const chipsEl = ctx.main.querySelector('#chips');
+  const moreEl = chipsEl.querySelector('[data-more]');
+  const layoutChips = () => {
+    const catEls = [...chipsEl.querySelectorAll('.chip[data-cat]')].filter((c) => c.dataset.cat);
+    catEls.forEach((c) => { c.hidden = false; });
+    moreEl.hidden = true;
+    const rows = () => new Set([...chipsEl.children].filter((c) => !c.hidden).map((c) => c.offsetTop)).size;
+    if (!NARROW.matches || rows() <= CHIP_ROWS) return;
+    moreEl.hidden = false;
+    moreEl.setAttribute('aria-expanded', String(ui.catsOpen));
+    if (ui.catsOpen) { moreEl.textContent = 'Згорнути ▴'; return; }
+    let n = 0;
+    for (let i = catEls.length - 1; i >= 0; i--) {
+      moreEl.textContent = `Ще ${n} ▾`;
+      if (n && rows() <= CHIP_ROWS) break;
+      if (catEls[i].dataset.cat === ui.cat && !ui.low && !ui.trash) continue;
+      catEls[i].hidden = true;
+      n++;
+      moreEl.textContent = `Ще ${n} ▾`;
+    }
+  };
+  layoutChips();
+  const onResize = () => {
+    if (!chipsEl.isConnected) { removeEventListener('resize', onResize); return; }
+    layoutChips();
+  };
+  addEventListener('resize', onResize);
+  chipsEl.addEventListener('click', (e) => {
     const b = e.target.closest('.chip');
     if (!b) return;
+    if ('more' in b.dataset) { ui.catsOpen = !ui.catsOpen; layoutChips(); return; }
     if ('trash' in b.dataset) { ui.trash = true; ui.low = false; ui.cat = ''; }
     else if ('low' in b.dataset) { ui.low = !ui.low; ui.cat = ''; ui.trash = false; }
     else { ui.cat = b.dataset.cat; ui.low = false; ui.trash = false; }
@@ -113,6 +147,7 @@ export function viewStock(ctx) {
       ('trash' in c.dataset) ? ui.trash
         : ('low' in c.dataset) ? ui.low
           : (!ui.low && !ui.trash && c.dataset.cat === ui.cat)));
+    layoutChips();
     renderList();
   });
   ctx.main.querySelector('#scan').addEventListener('click', () => scanAndOpen());
@@ -146,7 +181,7 @@ function viewStockOrder(ctx) {
       <button class="chip${ui.cat ? '' : ' on'}" data-cat="">Усі</button>
       ${cats.map((c) => `<span class="chip sort-chip${ui.cat === c ? ' on' : ''}" data-cat="${esc(c)}" data-sort>
         <button type="button" class="chip-mv" data-mv="-1" aria-label="Лівіше: ${esc(c)}">◀</button>
-        <span class="chip-grip" data-grip>${ICON_GRIP}${esc(c)}</span>
+        <span class="chip-grip" data-grip title="${esc(c)}">${ICON_GRIP}<span class="chip-name">${esc(c)}</span></span>
         <button type="button" class="chip-mv" data-mv="1" aria-label="Правіше: ${esc(c)}">▶</button>
       </span>`).join('')}
     </div>

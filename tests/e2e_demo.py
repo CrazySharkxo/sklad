@@ -1759,6 +1759,81 @@ def main() -> int:
         page.locator("#chips [data-f=mine]").click()
         expect(page.locator("#list a.order-row", has_text="МВ передане далі").locator(".now-at")).to_have_text(f"зараз: {other_dep}")
 
+        # --- «Залишки»: багато категорій — фішки переносяться на рядки; на телефоні згортаються («Ще N ▾») ---
+        # окремий контекст із копією демо-даних: подальші твердження основної сторінки не зачіпає
+        many = browser.new_context(viewport={"width": 1280, "height": 800}, locale="uk-UA")
+        many.route(re.compile(r".*/js/config\.js$"), DEMO_CONFIG)
+        mp = many.new_page()
+        mp.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+        mp.goto(url + "#/stock")
+        long_cat = "Дуже довга назва категорії, яка не має розпирати сторінку ні на телефоні, ні на ПК"
+        new_cats = [f"Категорія {i:02d}" for i in range(1, 14)] + [long_cat]
+        mp.evaluate("""([d, cats]) => {
+            const data = JSON.parse(d);
+            cats.forEach((c, i) => data.items.push({ ...data.items[0], id: crypto.randomUUID(), name: 'Фішка ' + (i + 1),
+                code: 'CHIP-' + (i + 1), category: c, qty: 1, min_qty: 0, archived: false, photo_path: null, sort_order: 5000 + i }));
+            localStorage.setItem('sklad-demo-v1', JSON.stringify(data));
+        }""", [page.evaluate("localStorage.getItem('sklad-demo-v1')"), new_cats])
+        mp.reload()
+        mp.locator("#list .row").first.wait_for()
+        chip_boxes = lambda: mp.eval_on_selector_all("#chips .chip", """els => els.filter((e) => !e.hidden).map((e) => {
+            const r = e.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, w: r.width, text: e.textContent.trim() }; })""")
+        no_hscroll = lambda: mp.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+        n_cats = mp.locator("#chips .chip[data-cat]:not([data-cat=''])").count()
+        assert n_cats >= 14, n_cats
+        expect(mp.locator("#chips .chip[data-cat]:visible")).to_have_count(n_cats + 1)   # ПК: видно всі (+ «Усі»), без згортання
+        expect(mp.locator("#chips [data-more]")).to_be_hidden()
+        boxes = chip_boxes()
+        assert all(b["l"] >= 0 and b["r"] <= 1280 for b in boxes), boxes                 # жодна не виходить за край вікна
+        assert len({round(b["t"]) for b in boxes}) > 1, boxes                            # перенесено на кілька рядків
+        assert no_hscroll()
+        long_chip = mp.locator("#chips .chip", has_text="Дуже довга назва")
+        assert long_chip.bounding_box()["width"] <= 241, long_chip.bounding_box()        # довга назва обрізана…
+        expect(long_chip).to_have_attribute("title", long_cat)                           # …а повна — у підказці
+        mp.locator("#chips .chip[data-cat='Категорія 07']").click()                      # вибір категорії працює
+        expect(mp.locator("#chips .chip.on")).to_have_text("Категорія 07")
+        assert mp.locator("#list .row-title").all_inner_texts() == ["Фішка 7"]
+        mp.screenshot(path=str(SHOTS / "48_chips_wide.png"))
+        mp.locator("#chips .chip[data-cat='']").click()
+        # телефон: не більше трьох рядків і кнопка «Ще N»
+        mp.set_viewport_size({"width": 400, "height": 860})
+        more = mp.locator("#chips [data-more]")
+        expect(more).to_be_visible()
+        m = re.fullmatch(r"Ще (\d+) ▾", more.inner_text().strip())
+        assert m and int(m.group(1)) > 0, more.inner_text()
+        hidden_n = int(m.group(1))
+        expect(mp.locator("#chips .chip[data-cat]:visible")).to_have_count(n_cats + 1 - hidden_n)
+        boxes = chip_boxes()
+        assert len({round(b["t"]) for b in boxes}) <= 3, boxes
+        assert all(b["l"] >= 0 and b["r"] <= 400 for b in boxes), boxes
+        assert no_hscroll()
+        mp.screenshot(path=str(SHOTS / "49_chips_phone.png"))
+        more.click()                                                                     # розгорнули — видно всі
+        expect(more).to_have_text("Згорнути ▴")
+        expect(mp.locator("#chips .chip[data-cat]:visible")).to_have_count(n_cats + 1)
+        boxes = chip_boxes()
+        assert all(b["l"] >= 0 and b["r"] <= 400 for b in boxes), boxes
+        assert no_hscroll()
+        last_cat = mp.locator("#chips .chip[data-cat='Категорія 13']")
+        last_cat.click()                                                                 # вибір категорії з розгорнутої частини
+        expect(mp.locator("#chips .chip.on")).to_have_text("Категорія 13")
+        assert mp.locator("#list .row-title").all_inner_texts() == ["Фішка 13"]
+        more.click()                                                                     # згорнули: вибрана лишається видимою
+        expect(more).to_contain_text("Ще ")
+        expect(last_cat).to_be_visible()
+        assert len({round(b["t"]) for b in chip_boxes()}) <= 3, chip_boxes()
+        mp.goto(url + "#/more")                                                          # стан згортання памʼятається в межах сесії
+        mp.goto(url + "#/stock")
+        expect(more).to_contain_text("Ще ")
+        # режим «Порядок»: видно всі категорії, згортання немає
+        mp.locator("[data-order]").click()
+        expect(mp.locator("#top h1")).to_have_text("Залишки — порядок")
+        expect(mp.locator("#chips [data-sort]:visible")).to_have_count(n_cats)
+        expect(mp.locator("#chips [data-more]")).to_have_count(0)
+        assert all(b["l"] >= 0 and b["r"] <= 400 for b in chip_boxes()), chip_boxes()
+        assert no_hscroll()
+        many.close()
+
         # --- темна тема ---
         dark = browser.new_context(viewport={"width": 400, "height": 860}, color_scheme="dark")
         dark.route(re.compile(r".*/js/config\.js$"), DEMO_CONFIG)

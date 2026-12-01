@@ -577,6 +577,13 @@ code { font-size: 13px; background: var(--bg); padding: 1px 5px; border-radius: 
 .order-hint svg { width: 16px; height: 16px; vertical-align: -3px; stroke-width: 2.8; }
 .grip svg, .chip-grip svg { stroke-width: 2.8; }
 .chips.sorting { flex-wrap: wrap; overflow: visible; }
+/* «Залишки»: категорій багато й стає більше — фішки переносяться на наступні рядки, а не тікають за край.
+   На телефоні зайві рядки згортає js/views/stock.js (кнопка «Ще N ▾»). Інші екрани (.chips без .wrap) гортаються вбік. */
+.chips.wrap { flex-wrap: wrap; overflow: visible; }
+.chips.wrap .chip { max-width: min(100%, 240px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chips .chip[hidden] { display: none; }
+.chip.more-chip { color: var(--accent); border-style: dashed; }
+.chip-name { display: inline-block; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sort-chip {
   display: inline-flex; align-items: stretch; padding: 0; cursor: default; overflow: hidden;
   user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
