@@ -29,7 +29,8 @@ const planQty = new Map();
 export function viewKit(ctx, id) {
   const kit = state.kits.find((k) => k.id === id);
   if (!kit) { ctx.notFound(); return; }
-  ctx.header({ title: kit.name, back: '#/kits', actions: can('kits.edit') ? `<a class="btn ghost sm" href="#/kit-edit/${id}">Редагувати</a>` : '' });
+  ctx.header({ title: kit.name, back: '#/kits', actions: can('kits.edit')
+    ? `<a class="btn ghost sm" href="#/kit-edit/new?from=${id}">Копіювати</a><a class="btn ghost sm" href="#/kit-edit/${id}">Редагувати</a>` : '' });
   const cap = kitCapacity(kit);            // з усього, що лежить на складі
   const capFree = kitCapacity(kit, true);  // без того, що зарезервовано під активні замовлення
 
@@ -120,22 +121,30 @@ export function viewKit(ctx, id) {
   });
 }
 
-export function viewKitEdit(ctx, id) {
+export function viewKitEdit(ctx, id, query) {
   const isNew = id === 'new';
-  const kit = isNew ? { name: '', note: '', photo_path: null, components: [] } : state.kits.find((k) => k.id === id);
+  // копія: #/kit-edit/new?from=<id> — форма нового комплекту, заповнена з оригіналу; до «Зберегти» нічого не пишеться.
+  // Фото не переноситься: файл у сховищі належить одному комплекту, і заміна/видалення фото в одному прибрала б його в іншого.
+  const src = isNew ? state.kits.find((k) => k.id === query?.get('from')) : null;
+  const kit = !isNew ? state.kits.find((k) => k.id === id)
+    : src ? { name: `${src.name} (копія)`, note: src.note, photo_path: null, components: src.components }
+      : { name: '', note: '', photo_path: null, components: [] };
   if (!kit) { ctx.notFound(); return; }
-  ctx.header({ title: isNew ? 'Новий комплект' : 'Редагування комплекту', back: isNew ? '#/kits' : `#/kit/${id}` });
+  const backHash = !isNew ? `#/kit/${id}` : src ? `#/kit/${src.id}` : '#/kits';
+  ctx.header({ title: isNew ? 'Новий комплект' : 'Редагування комплекту', back: backHash });
   const comps = kit.components.map((c) => ({ item_id: c.item_id, qty: fmtQty(c.qty) }));
   let newPhoto = null;
   let photoPath = kit.photo_path;
 
   ctx.main.innerHTML = `
     <form class="form card" id="f" autocomplete="off">
+      ${src ? `<p class="muted small" id="copy-of">копія з „${esc(src.name)}“</p>` : ''}
       <label class="field"><span>Назва комплекту *</span><input name="name" required value="${esc(kit.name)}" placeholder='Напр. Дрон 7" у зборі'></label>
       <label class="field"><span>Примітка</span><input name="note" value="${esc(kit.note)}"></label>
       <div class="photo-edit">
         <div class="photo-box" id="pbox">${thumb(photoPath, 'photo')}</div>
-        <div class="photo-btns"><label class="btn ghost sm">Фото<input type="file" accept="image/*" hidden id="pin"></label></div>
+        <div class="photo-btns"><label class="btn ghost sm">Фото<input type="file" accept="image/*" hidden id="pin"></label>
+          ${src?.photo_path ? '<span class="muted small" id="copy-photo">Фото не копіюється — додайте своє за потреби</span>' : ''}</div>
       </div>
       <h3>Склад (на 1 комплект)</h3>
       <div id="picker"></div>
@@ -144,7 +153,7 @@ export function viewKitEdit(ctx, id) {
       <div class="form-actions">
         ${!isNew && can('kits.delete') ? '<button type="button" class="btn danger ghost" id="del">Видалити</button>' : ''}
         <span class="grow"></span>
-        <a class="btn ghost" href="${isNew ? '#/kits' : `#/kit/${id}`}">Скасувати</a>
+        <a class="btn ghost" href="${backHash}">Скасувати</a>
         <button class="btn primary" id="save">Зберегти</button>
       </div>
     </form>`;
@@ -167,6 +176,7 @@ export function viewKitEdit(ctx, id) {
     comps.push({ item_id: item.id, qty: '1' });
     render(comps.length - 1);
   }, { placeholder: 'Додати компонент…', showQty: false });
+  if (src) { f.name.focus(); f.name.select(); }
   linesEl.addEventListener('input', (e) => { if (e.target.classList.contains('qty')) comps[+e.target.closest('.line').dataset.n].qty = e.target.value; });
   linesEl.addEventListener('click', (e) => { if (e.target.closest('[data-rm]')) { comps.splice(+e.target.closest('.line').dataset.n, 1); render(); } });
   ctx.main.querySelector('#pin').addEventListener('change', async (e) => {

@@ -1187,6 +1187,53 @@ def main() -> int:
         page.locator("#nav a[data-tab=kits]").click()
         krow = page.locator("a.row", has=page.locator(".row-title", has_text="Камера у зборі"))
         expect(krow.locator(".row-meta")).to_contain_text("2 компонент(ів)")
+
+        # --- копія комплекту: форма нового, заповнена з оригіналу; оригінал не змінюється ---
+        kits_before = page.locator("a.row").count()
+        krow.click()
+        src_url = page.url
+        page.locator("#top a", has_text="Копіювати").click()
+        assert "#/kit-edit/new?from=" in page.url, page.url
+        expect(page.locator("#top h1")).to_have_text("Новий комплект")
+        expect(page.locator("#copy-of")).to_have_text("копія з „Камера у зборі“")
+        expect(page.locator("#copy-photo")).to_have_count(0)  # в оригіналу фото немає — підказки теж
+        name_in = page.locator("[name=name]")
+        expect(name_in).to_have_value("Камера у зборі (копія)")
+        expect(name_in).to_be_focused()
+        assert page.evaluate("""() => { const i = document.querySelector('[name=name]');
+            return i.selectionStart === 0 && i.selectionEnd === i.value.length; }"""), "назва копії має бути виділена"
+        expect(page.locator("#lines .line-name")).to_have_text(["imx290", "Сд карта"])
+        assert [q.input_value() for q in page.locator("#lines .qty").all()] == ["1", "2"]
+        # «Скасувати» повертає в картку оригіналу, нічого не створивши
+        page.locator(".form-actions a", has_text="Скасувати").click()
+        assert page.url == src_url, page.url
+        page.locator("#top a", has_text="Копіювати").click()
+        expect(page.locator("[name=name]")).to_be_focused()
+        page.keyboard.type("Камера без карти")  # назва виділена — друк одразу замінює її
+        expect(page.locator("[name=name]")).to_have_value("Камера без карти")
+        page.locator("#lines .line", has_text="Сд карта").locator("[data-rm]").click()
+        cpick = page.locator("#picker input")
+        cpick.fill("польотник")
+        cpick.press("Enter")
+        page.locator("#lines .qty").last.fill("3")
+        expect(page.locator("#lines .line")).to_have_count(2)
+        page.locator("#save").click()
+        assert "Комплект збережено" in toast_text()
+        expect(page.locator("#top h1")).to_have_text("Камера без карти")
+        assert page.url != src_url, page.url
+        expect(page.locator("#tbl tbody tr")).to_have_count(2)
+        expect(page.locator("#tbl")).to_contain_text("imx290")
+        expect(page.locator("#tbl")).not_to_contain_text("Сд карта")
+        expect(page.locator("#tbl tbody tr").nth(1)).to_contain_text("на 1: 3")
+        page.goto(src_url)  # оригінал: та сама назва і ті самі два компоненти
+        expect(page.locator("#top h1")).to_have_text("Камера у зборі")
+        expect(page.locator("#tbl tbody tr")).to_have_count(2)
+        expect(page.locator("#tbl")).to_contain_text("Сд карта")
+        expect(page.locator("#tbl tbody tr").nth(1)).to_contain_text("на 1: 2")
+        page.locator("#nav a[data-tab=kits]").click()
+        expect(page.locator("a.row")).to_have_count(kits_before + 1)
+        expect(page.locator(".row-title", has_text="Камера у зборі")).to_have_count(1)
+        expect(page.locator(".row-title", has_text="Камера без карти")).to_have_count(1)
         page.set_viewport_size({"width": 1280, "height": 800})
 
         # --- планування комплекту, нестача під замовлення, комплект у замовлення ---
