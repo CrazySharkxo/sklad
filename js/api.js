@@ -39,6 +39,10 @@ export function permuteItems(all, ids) {
   let k = 0;
   cur.map((i) => (listed.has(i.id) ? byId.get(want[k++]) : i)).forEach((i, n) => { i.sort_order = n + 1; });
 }
+// Комплекти впорядковуються так само (kits.sort_order, set_kit_order): збережене місце, далі назва;
+// база зі старою схемою місць не віддає — тоді за назвою, як прийшли.
+export const sortKits = sortItems;
+export const permuteKits = permuteItems;
 
 const ORDER_FIELDS = ['title', 'customer', 'qty', 'due_date', 'description'];
 
@@ -377,6 +381,7 @@ class SupaApi {
   async setNavOrder(ids) { await this.q(this.sb.rpc('set_nav_order', { p_ids: ids })); }
   async setItemOrder(ids) { await this.q(this.sb.rpc('set_item_order', { p_ids: ids })); }
   async setCategoryOrder(names) { await this.q(this.sb.rpc('set_category_order', { p_names: names })); }
+  async setKitOrder(ids) { await this.q(this.sb.rpc('set_kit_order', { p_ids: ids })); }
   async saveItem(item) {
     const row = cleanItem(item);
     if (item.id) {
@@ -421,7 +426,7 @@ class SupaApi {
   // ---------- комплекти ----------
   async kits() {
     const rows = await this.all(() => this.sb.from('kits').select('*, kit_components(item_id, qty)').order('name'));
-    return rows.map((k) => ({ ...k, components: (k.kit_components || []).map((c) => ({ item_id: c.item_id, qty: Number(c.qty) })) }));
+    return sortKits(rows.map((k) => ({ ...k, components: (k.kit_components || []).map((c) => ({ item_id: c.item_id, qty: Number(c.qty) })) })));
   }
   async saveKit(kit, components) {
     const row = { name: kit.name.trim(), note: (kit.note || '').trim(), photo_path: kit.photo_path || null, archived: !!kit.archived };
@@ -568,6 +573,12 @@ class LocalApi {
       d.settings.category_order = d.settings.category_order || [];
       let n = d.items.reduce((m, i) => Math.max(m, i.sort_order || 0), 0);
       for (const i of d.items.filter((x) => x.sort_order == null).sort((a, b) => a.name.localeCompare(b.name, 'uk'))) i.sort_order = ++n;
+      try { this.save(d); } catch { /* */ }
+    }
+    // демо-дані, збережені до появи порядку комплектів: місця за назвою, як список сортувався досі
+    if (d.kits.some((k) => k.sort_order == null)) {
+      let n = d.kits.reduce((m, k) => Math.max(m, k.sort_order || 0), 0);
+      for (const k of d.kits.filter((x) => x.sort_order == null).sort((a, b) => a.name.localeCompare(b.name, 'uk'))) k.sort_order = ++n;
       try { this.save(d); } catch { /* */ }
     }
     // демо-дані, збережені до появи видач замовнику й боргів
@@ -1071,6 +1082,12 @@ class LocalApi {
     permuteItems(d.items, ids);
     this.save(d);
   }
+  async setKitOrder(ids) {
+    const d = this.load();
+    this.requireOwner(d);
+    permuteKits(d.kits, ids);
+    this.save(d);
+  }
   async setNavOrder(ids) {
     const d = this.load();
     this.requireOwner(d);
@@ -1162,15 +1179,19 @@ class LocalApi {
 
   async kits() {
     const d = this.load();
-    return d.kits.map((k) => ({ ...k, components: d.kit_components.filter((c) => c.kit_id === k.id).map((c) => ({ item_id: c.item_id, qty: c.qty })) }))
-      .sort((a, b) => a.name.localeCompare(b.name, 'uk'));
+    return sortKits(d.kits.map((k) => ({ ...k, components: d.kit_components.filter((c) => c.kit_id === k.id).map((c) => ({ item_id: c.item_id, qty: c.qty })) }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'uk')));
   }
   async saveKit(kit, components) {
     const d = this.load();
     const row = { name: kit.name.trim(), note: (kit.note || '').trim(), photo_path: kit.photo_path || null, archived: !!kit.archived };
     let id = kit.id;
     if (id) Object.assign(d.kits.find((k) => k.id === id), row);
-    else { id = crypto.randomUUID(); d.kits.push({ ...row, id, created_at: new Date().toISOString(), created_by: DEMO_USER }); }
+    else {
+      id = crypto.randomUUID();
+      // новий комплект стає в кінець списку, як на сервері (тригер kits_sort_new)
+      d.kits.push({ ...row, id, sort_order: d.kits.reduce((m, k) => Math.max(m, k.sort_order || 0), 0) + 1, created_at: new Date().toISOString(), created_by: DEMO_USER });
+    }
     d.kit_components = d.kit_components.filter((c) => c.kit_id !== id).concat(components.map((c) => ({ kit_id: id, item_id: c.item_id, qty: c.qty })));
     this.save(d);
     return id;

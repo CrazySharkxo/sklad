@@ -18,6 +18,10 @@ category_order і функцій порядку) працює як раніше,
 rpc/set_nav_order з p_ids; без мережі в чергу не ставиться; кнопки порядку (меню і «Залишків»)
 бачить лише головний адміністратор.
 
+Порядок комплектів: на базі без kits.sort_order / set_kit_order список стоїть за назвою, а спроба
+переставити дає «Оновіть базу (schema.sql)»; на новій — rpc/set_kit_order з p_ids, той самий порядок
+у списку вибору комплекту в замовленні; без мережі в чергу не ставиться; кнопку бачить лише головний.
+
 Видача замовнику й борги: на базі зі СТАРОЮ схемою (немає order_shipments / order_debts_left і
 функцій ship_order …) замовлення відкриваються й передаються, як раніше, а спроба видати дає
 «Оновіть базу (schema.sql)»; на новій — ship_order / close_order_debt / cancel_order_shipment
@@ -81,6 +85,8 @@ def main() -> int:
     db.update(ship=False, orders=[], shipments=[], debts=[])
     # my_dep: відділ користувача в профілі; perms: що віддає my_perms; deps2: другий відділ у списку
     db.update(my_dep=None, perms=["admin"], deps2=False)
+    # kit_order: чи є в базі kits.sort_order і set_kit_order (порядок комплектів)
+    db.update(kits=[], kit_order=False)
 
     def no_fn(route, fn, arg):  # так PostgREST відповідає про функцію, якої немає в базі
         return route.fulfill(status=404, json={
@@ -179,7 +185,18 @@ def main() -> int:
             return route.fulfill(json=db["orders"])
         if path.startswith("/rest/v1/order_events"):
             return route.fulfill(json=[])
-        if path.startswith(("/rest/v1/kits", "/rest/v1/operations")):
+        if path.startswith("/rest/v1/kits"):
+            rows = sorted(db["kits"], key=lambda r: r["name"])  # застосунок просить order=name
+            if not db["kit_order"]:
+                rows = [{k: v for k, v in r.items() if k != "sort_order"} for r in rows]
+            return route.fulfill(json=rows)
+        if path.startswith("/rest/v1/rpc/set_kit_order"):
+            if not db["kit_order"]:
+                return no_fn(route, "set_kit_order", "p_ids")
+            for n, kit_id in enumerate(json.loads(req.post_data)["p_ids"]):
+                next(r for r in db["kits"] if r["id"] == kit_id)["sort_order"] = n + 1
+            return route.fulfill(status=204, body="")
+        if path.startswith("/rest/v1/operations"):
             return route.fulfill(json=[])
         if path.startswith("/rest/v1/departments"):
             return route.fulfill(json=[{"id": "dddddddd-0000-0000-0000-000000000001", "name": "Тестування"}]
@@ -488,6 +505,87 @@ def main() -> int:
         page.goto(url + "#/stock")
         expect(page.locator("#list a.row")).to_have_count(2)
         expect(page.locator("[data-order]")).to_have_count(1)
+
+        # ---------- порядок комплектів: стара схема (без kits.sort_order і set_kit_order) ----------
+        K1, K2 = "bbbbbbbb-0000-0000-0000-000000000001", "bbbbbbbb-0000-0000-0000-000000000002"
+        for kid, name, place in ((K1, "Ааа комплект", 2), (K2, "Яяя комплект", 1)):
+            db["kits"].append({"id": kid, "name": name, "note": "", "photo_path": None, "archived": False,
+                               "created_at": "2026-11-20T09:00:00Z", "created_by": UID, "sort_order": place,
+                               "kit_components": [{"item_id": motor, "qty": 1}]})
+        ktitles = lambda: page.locator("main .list .row-title").all_inner_texts()
+
+        def kits_page():
+            calls.clear()
+            page.goto(url + "#/stock")
+            reload()
+            expect(page.locator("#list a.row")).to_have_count(2)
+            page.goto(url + "#/kits")
+            expect(page.locator("main a.row")).to_have_count(2)
+
+        assert not db["kit_order"]
+        kits_page()
+        assert ktitles() == ["Ааа комплект", "Яяя комплект"], ktitles()   # як раніше — за назвою
+        kq = [c[1] for c in calls if c[1].startswith("/rest/v1/kits")]
+        assert kq and all("sort_order" not in q for q in kq), kq            # колонки, якої може не бути, не просимо
+        page.locator("[data-order]").click()
+        expect(page.locator("#top h1")).to_have_text("Комплекти — порядок")
+        page.locator(".sort-row").first.locator("[data-mv='1']").click()
+        expect(page.locator(".toast.err").last).to_contain_text("Оновіть базу (schema.sql)")
+        expect(page.locator("#top h1")).to_have_text("Комплекти — порядок")
+        expect(page.locator(".sort-row .row-title").first).to_have_text("Ааа комплект")  # повернулось як було
+        assert ktitles() == ["Ааа комплект", "Яяя комплект"], ktitles()
+        assert order_rpc("set_kit_order") == [{"p_ids": [K2, K1]}], order_rpc("set_kit_order")
+        page.locator("[data-done]").click()
+        page.locator("main a.row").first.click()
+        expect(page.locator("#top h1")).to_have_text("Ааа комплект")       # решта програми працює
+        # ---------- та сама база після запуску нового schema.sql ----------
+        db["kit_order"] = True
+        kits_page()
+        assert ktitles() == ["Яяя комплект", "Ааа комплект"], ktitles()   # збережений порядок, а не назва
+        page.goto(url + "#/order-edit/new")
+        assert page.locator("#kit option").all_inner_texts()[1:] == ["Яяя комплект", "Ааа комплект"]
+        page.goto(url + "#/kits")
+        page.locator("[data-order]").click()
+        page.locator(".sort-row").last.locator("[data-mv='-1']").click()
+        expect(page.locator(".sort-row .row-title").first).to_have_text("Ааа комплект")
+        for _ in range(50):  # збереження йде вже після оновлення екрана
+            if order_rpc("set_kit_order"):
+                break
+            page.wait_for_timeout(100)
+        assert order_rpc("set_kit_order") == [{"p_ids": [K1, K2]}], order_rpc("set_kit_order")
+        assert [r["id"] for r in sorted(db["kits"], key=lambda r: r["sort_order"])] == [K1, K2]
+        assert page.locator(".toast.err").count() == 0 or "Оновіть" not in page.locator(".toast.err").last.inner_text()
+        sig5 = re.search(r"function public\.set_kit_order\((.*?)\)\s+returns", sql, re.S).group(1)
+        assert set(re.findall(r"\b(p_\w+)\s", sig5)) == {"p_ids"}, sig5
+        used = set(re.findall(r"\b(p_\w+):", re.search(r"rpc\('set_kit_order', \{(.*?)\}\)", js, re.S).group(1)))
+        assert used == {"p_ids"}, used
+        # без мережі порядок комплектів у чергу не ставиться: повідомлення, порядок як був, запиту немає
+        ctx.set_offline(True)
+        page.locator(".sort-row").first.locator("[data-mv='1']").click()
+        expect(page.locator(".toast.err").last).to_have_text("Немає мережі — порядок не збережено")
+        expect(page.locator(".sort-row .row-title").first).to_have_text("Ааа комплект")
+        assert len(order_rpc("set_kit_order")) == 1
+        ctx.set_offline(False)
+        kits_page()
+        assert ktitles() == ["Ааа комплект", "Яяя комплект"], ktitles()   # збережене пережило перезавантаження
+        assert not order_rpc("set_kit_order")
+        # не головний адміністратор і людина без прав адміністратора кнопки «Порядок» у комплектах не бачать
+        me_owner = db["owner"]
+        db["owner"] = "99999999-9999-9999-9999-999999999999"
+        kits_page()
+        expect(page.locator("[data-order]")).to_have_count(0)
+        expect(page.locator("#top a[href='#/kit-edit/new']")).to_have_count(1)
+        db.update(owner=me_owner, perms=["stock.view", "kits.view", "kits.edit"])
+        kits_page()
+        expect(page.locator("[data-order]")).to_have_count(0)
+        expect(page.locator("#top a[href='#/kit-edit/new']")).to_have_count(1)
+        db.update(perms=["admin"])
+        kits_page()
+        expect(page.locator("[data-order]")).to_have_count(1)
+        db["kits"].clear()
+        page.goto(url + "#/stock")
+        reload()
+        expect(page.locator("#list a.row")).to_have_count(2)
         # функції, на які спирається клієнт, є в schema.sql
         assert re.search(r"function public\.owner_id\(\)\s+returns uuid", sql), "owner_id у schema.sql"
 

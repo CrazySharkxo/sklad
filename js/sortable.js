@@ -1,9 +1,24 @@
-// Перестановка перетягуванням і стрілками — спільна для «Залишків» і порядку меню
+// Перестановка перетягуванням і стрілками — спільна для «Залишків», «Комплектів» і порядку меню
 import { isDemo } from './api.js';
-import { toast } from './util.js';
+import { toast, esc } from './util.js';
 import { state, reloadData } from './core.js';
 
 export const ICON_GRIP = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01"/></svg>';
+
+// Підказка й рядок режиму «Порядок» у списку на всю сторінку («Залишки», «Комплекти»):
+// ручка, назва з підписом (meta — готовий HTML) і стрілки; дотик до рядка нічого не відкриває.
+export const orderHint = (extra = '') => `<p class="muted small order-hint">Тягніть за ${ICON_GRIP} або натискайте стрілки. Порядок зберігається одразу й однаковий у всіх.
+      ${extra}</p>`;
+export const sortRow = ({ id, name, meta, cls = '' }) => `
+      <div class="row sort-row${cls}" data-id="${id}" data-sort>
+        <span class="grip" data-grip title="Перетягнути">${ICON_GRIP}</span>
+        <div class="row-main">
+          <div class="row-title">${esc(name)}</div>
+          <div class="row-meta">${meta || '&nbsp;'}</div>
+        </div>
+        <button type="button" class="icon-btn" data-mv="-1" aria-label="Вище: ${esc(name)}">▲</button>
+        <button type="button" class="icon-btn" data-mv="1" aria-label="Нижче: ${esc(name)}">▼</button>
+      </div>`;
 
 let drag = null;                  // триває перетягування: { after } — що зробити після відпускання
 let saving = Promise.resolve();   // збереження йдуть по черзі

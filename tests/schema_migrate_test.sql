@@ -35,6 +35,12 @@ create temp table mig_roles as select id, name, perms from public.roles;
 
 -- стара схема: без sort_order, category_order, nav_order і функцій порядку
 drop function public.set_item_order(uuid[]);
+-- комплекти: без місця в списку, з табличними правами на вставку й зміну, як було
+drop function public.set_kit_order(uuid[]);
+drop trigger kits_sort_new on public.kits;
+drop function public.kit_sort_new();
+alter table public.kits drop column sort_order;
+grant insert, update on public.kits to authenticated;
 drop function public.set_category_order(text[]);
 drop function public.set_nav_order(text[]);
 alter table public.app_settings drop column nav_order;
@@ -152,7 +158,9 @@ reset role;
 create temp table mig_before as
   select (select count(*) from public.items) as items, (select count(*) from public.movements) as moves,
          (select org_name from public.app_settings) as org,
-         (select jsonb_agg(to_jsonb(s) - 'sort_order' order by s.id) from public.stock s) as stock;
+         (select jsonb_agg(to_jsonb(s) - 'sort_order' order by s.id) from public.stock s) as stock,
+         (select jsonb_agg(to_jsonb(k) order by k.id) from public.kits k) as kits,
+         (select jsonb_agg(to_jsonb(c) order by c.kit_id, c.item_id) from public.kit_components c) as comps;
 
 \ir ../supabase/schema.sql
 
@@ -168,6 +176,13 @@ begin
   assert (select array_agg(id order by sort_order) from public.items)
        = (select array_agg(id order by name, created_at, id) from public.items), 'початковий порядок — за назвою';
   assert (select min(sort_order) = 1 and max(sort_order) = count(*) and count(distinct sort_order) = count(*) from public.items);
+  -- комплекти: ті самі рядки й склад, місця 1..N за назвою
+  assert (select count(*) from public.kits) >= 3, 'для перевірки порядку треба кілька комплектів';
+  assert (select jsonb_agg(to_jsonb(k) - 'sort_order' order by k.id) from public.kits k) = b.kits, 'міграція змінила комплекти';
+  assert (select jsonb_agg(to_jsonb(c) order by c.kit_id, c.item_id) from public.kit_components c) is not distinct from b.comps, 'міграція змінила склад комплектів';
+  assert (select array_agg(id order by sort_order) from public.kits)
+       = (select array_agg(id order by name, created_at, id) from public.kits), 'початковий порядок комплектів — за назвою';
+  assert (select min(sort_order) = 1 and max(sort_order) = count(*) and count(distinct sort_order) = count(*) from public.kits);
   assert (select category_order from public.app_settings) = '{}';
   assert (select nav_order from public.app_settings) = '{}', 'після міграції порядок меню — за замовчуванням';
   -- головний — найстарший АКТИВНИЙ адміністратор, рівно один
@@ -281,6 +296,20 @@ set role authenticated;
 insert into public.items (id, name) values ('aaaaaaaa-0000-0000-0000-000000000041', 'Ааа після міграції');
 do $$ begin
   assert (select sort_order = (select max(sort_order) from public.items) from public.items where id = 'aaaaaaaa-0000-0000-0000-000000000041');
+  -- те саме з комплектом: старий клієнт вставляє й змінює його без sort_order
+  insert into public.kits (id, name, note, photo_path, archived) values ('bbbbbbbb-0000-0000-0000-000000000041', 'Ааа комплект після міграції', '', null, false);
+  update public.kits set name = 'Ааа комплект після міграції!', note = 'n', photo_path = null, archived = false where id = 'bbbbbbbb-0000-0000-0000-000000000041';
+  assert (select sort_order = (select max(sort_order) from public.kits) from public.kits where id = 'bbbbbbbb-0000-0000-0000-000000000041');
+  begin
+    update public.kits set sort_order = 1 where id = 'bbbbbbbb-0000-0000-0000-000000000041';
+    raise exception 'після міграції sort_order комплекту змінено напряму';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.set_kit_order(array['bbbbbbbb-0000-0000-0000-000000000041'::uuid]);
+    raise exception 'не головний змінив порядок комплектів після міграції';
+  exception when raise_exception then assert sqlerrm = 'Права надає лише головний адміністратор', sqlerrm;
+  end;
   -- старий клієнт ще показує «Порядок» кожному зі stock.edit: ivan (адміністратор, не головний) отримує відмову
   begin
     perform public.set_item_order(array['aaaaaaaa-0000-0000-0000-000000000041'::uuid]);
@@ -307,6 +336,8 @@ do $$
 declare v_first uuid := (select id from public.items order by sort_order limit 1);
 begin
   perform public.set_item_order(array['aaaaaaaa-0000-0000-0000-000000000041', v_first]);
+  perform public.set_kit_order(array['bbbbbbbb-0000-0000-0000-000000000041', (select id from public.kits order by sort_order limit 1)]);
+  assert (select id from public.kits order by sort_order limit 1) = 'bbbbbbbb-0000-0000-0000-000000000041';
   perform public.set_category_order(array['Стара', 'Мотори']);
   perform public.set_nav_order(array['orders', 'kits', 'stock']);
   assert (select id from public.items order by sort_order limit 1) = 'aaaaaaaa-0000-0000-0000-000000000041';
@@ -353,6 +384,7 @@ create temp table mig_ship as
          (select jsonb_agg(to_jsonb(t) order by t.id) from public.order_events t) as events,
          (select reserved from public.stock where id = 'aaaaaaaa-0000-0000-0000-000000000051') as reserved;
 create temp table mig_order as select id, sort_order, updated_at from public.items;
+create temp table mig_kit_order as select id, sort_order from public.kits;
 -- причетні відділи: повторний запуск заповнене не перераховує. Якби перерахував — «Старе відвантажене»
 -- отримало б іншого створювача (нинішній відділ автора вже не «Тестування»)
 do $$ begin
@@ -368,6 +400,9 @@ do $$ begin
   assert (select count(*) from public.items i join mig_order o using (id)
            where i.sort_order <> o.sort_order or i.updated_at <> o.updated_at) = 0, 'повторний запуск збив порядок';
   assert (select count(*) from public.items) = (select count(*) from mig_order);
+  assert (select count(*) from public.kits k join mig_kit_order o using (id) where k.sort_order = o.sort_order)
+       = (select count(*) from mig_kit_order) and (select count(*) from public.kits) = (select count(*) from mig_kit_order),
+         'повторний запуск збив порядок комплектів';
   assert (select category_order from public.app_settings) = array['Стара', 'Мотори'], 'повторний запуск збив порядок категорій';
   assert (select nav_order from public.app_settings) = array['orders', 'kits', 'stock'], 'повторний запуск збив порядок меню';
   assert (select array_agg(id) from public.profiles where is_owner) = array['22222222-2222-2222-2222-222222222222'::uuid],

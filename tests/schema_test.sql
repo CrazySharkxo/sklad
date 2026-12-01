@@ -1138,14 +1138,75 @@ begin
   assert (public.admin_dump() -> 'settings' -> 'nav_order') = '["orders", "stock", "kits"]'::jsonb, 'dump: порядок меню';
 end $$;
 
--- порядок (меню, позицій, категорій) видно всім активним, а міняє лише головний адміністратор:
--- ні інший адміністратор, ні людина з правом «змінювати позиції складу» — ні
+-- ---------------------------------------------------------------------
+--  Порядок комплектів (той самий головний адміністратор, що й вище)
+-- ---------------------------------------------------------------------
+-- новий комплект стає в кінець, хоч би як називався
+insert into public.kits (id, name) values ('bbbbbbbb-0000-0000-0000-000000000031', 'Яяя комплект 1');
+insert into public.kits (id, name) values ('bbbbbbbb-0000-0000-0000-000000000032', 'Ааа комплект 2');
+insert into public.kits (id, name, archived) values ('bbbbbbbb-0000-0000-0000-000000000033', 'Ммм комплект 3', true);
+insert into public.kits (id, name) values ('bbbbbbbb-0000-0000-0000-000000000034', 'Ббб комплект 4');
+create temp table kit_ord_before as select id, sort_order from public.kits;
+do $$
+declare
+  a constant uuid := 'bbbbbbbb-0000-0000-0000-000000000031';
+  b constant uuid := 'bbbbbbbb-0000-0000-0000-000000000032';
+  c constant uuid := 'bbbbbbbb-0000-0000-0000-000000000033';
+  d constant uuid := 'bbbbbbbb-0000-0000-0000-000000000034';
+  v_max int := (select max(sort_order) from public.kits);
+begin
+  assert (select count(*) > 4 and count(*) = count(distinct sort_order) from public.kits), 'місця комплектів мають бути різні';
+  assert (select array_agg(id order by sort_order) from public.kits where id in (a, b, c, d)) = array[a, b, c, d], 'нові комплекти — в кінець';
+  assert (select sort_order from public.kits where id = d) = v_max;
+  -- напряму місце не змінити й не задати — лише функцією
+  begin
+    update public.kits set sort_order = 1 where id = d;
+    raise exception 'sort_order комплекту змінено напряму';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    insert into public.kits (name, sort_order) values ('з місцем', 1);
+    raise exception 'sort_order комплекту задано напряму';
+  exception when insufficient_privilege then null;
+  end;
+  -- перестановка видимих (без архівного c): архівний і сторонні лишаються на своїх місцях
+  perform public.set_kit_order(array[d, b, a]);
+  assert (select array_agg(id order by sort_order) from public.kits where id in (a, b, c, d)) = array[d, b, c, a], 'новий порядок комплектів';
+  assert (select count(*) from public.kits k join kit_ord_before o using (id)
+           where k.id not in (a, b, d) and k.sort_order <> o.sort_order) = 0, 'зачепило сторонні комплекти';
+  assert (select count(*) = count(distinct sort_order) and max(sort_order) = count(*) and min(sort_order) = 1 from public.kits), 'місця комплектів — 1..N без повторів';
+  -- підмножина: міняються місцями лише названі
+  perform public.set_kit_order(array[a, d]);
+  assert (select array_agg(id order by sort_order) from public.kits where id in (a, b, c, d)) = array[a, b, c, d], 'підмножина комплектів';
+  -- невідомий id пропускається, повтор — помилка, порожній список нічого не міняє
+  perform public.set_kit_order(array[b, gen_random_uuid(), a]);
+  assert (select array_agg(id order by sort_order) from public.kits where id in (a, b, c, d)) = array[b, a, c, d], 'невідомий id комплекту';
+  perform public.set_kit_order('{}');
+  perform public.set_kit_order(null);
+  assert (select array_agg(id order by sort_order) from public.kits where id in (a, b, c, d)) = array[b, a, c, d];
+  begin
+    perform public.set_kit_order(array[a, b, a]);
+    raise exception 'повтор комплекту пройшов';
+  exception when raise_exception then assert sqlerrm = 'Комплект у порядку повторюється', sqlerrm;
+  end;
+  -- звичайна зміна комплекту (як її робить клієнт) місця не чіпає; створений заново — в кінець
+  update public.kits set name = 'Яяя комплект 1 — нова назва', note = 'x', archived = false where id = a;
+  assert (select array_agg(id order by sort_order) from public.kits where id in (a, b, c, d)) = array[b, a, c, d];
+  delete from public.kits where id = c;
+  insert into public.kits (id, name) values (c, 'Ммм комплект 3');
+  assert (select array_agg(id order by sort_order) from public.kits where id in (a, b, c, d)) = array[b, a, d, c], 'створений заново — в кінець';
+  assert (public.admin_dump() -> 'kits' -> 0) ? 'sort_order', 'dump: порядок комплектів';
+end $$;
+
+-- порядок (меню, позицій, категорій, комплектів) видно всім активним, а міняє лише головний адміністратор:
+-- ні інший адміністратор, ні людина з правом «змінювати позиції складу» і «змінювати комплекти» — ні
 reset role;
 create temp table ord_fixed as
   select (select jsonb_agg(jsonb_build_array(id, sort_order) order by id) from public.items) as items,
-         (select category_order from public.app_settings) as cats, (select nav_order from public.app_settings) as nav;
+         (select category_order from public.app_settings) as cats, (select nav_order from public.app_settings) as nav,
+         (select jsonb_agg(jsonb_build_array(id, sort_order) order by id) from public.kits) as kits;
 grant select on ord_fixed to authenticated;
-update public.profiles set perms = array['stock.view', 'stock.edit'] where id = (select id from auth.users where email = 'view@example.com');
+update public.profiles set perms = array['stock.view', 'stock.edit', 'kits.view', 'kits.edit'] where id = (select id from auth.users where email = 'view@example.com');
 do $$ begin
   assert (select p.active and not p.is_owner and 'admin' = any(coalesce(p.perms, r.perms))
             from public.profiles p left join public.roles r on r.id = p.role_id
@@ -1159,11 +1220,24 @@ insert into ord_who values ('інший адміністратор', '22222222-2
 create function pg_temp.order_denied() returns void language plpgsql as $$
 declare v_who text := (select label from ord_who where uid = auth.uid());
 begin
-  assert v_who is not null and public.has_perm('stock.edit') and not public.is_owner(), 'хто це: ' || coalesce(v_who, '?');
+  assert v_who is not null and public.has_perm('stock.edit') and public.has_perm('kits.edit') and not public.is_owner(), 'хто це: ' || coalesce(v_who, '?');
   assert (v_who like 'інший%') = public.has_perm('admin'), v_who;
   assert (select category_order from public.app_settings) = array['Кабелі', 'Мотори', 'Електроніка'], 'порядок категорій видно всім';
   assert (select nav_order from public.app_settings) = array['orders', 'stock', 'kits'], 'порядок меню видно всім';
   assert (select count(sort_order) from public.stock) > 3, 'порядок позицій видно всім';
+  assert (select count(sort_order) from public.kits) > 3, 'порядок комплектів видно всім';
+  begin
+    perform public.set_kit_order(array['bbbbbbbb-0000-0000-0000-000000000034'::uuid, 'bbbbbbbb-0000-0000-0000-000000000032'::uuid]);
+    raise exception 'порядок комплектів змінив %', v_who;
+  exception when raise_exception then assert sqlerrm = 'Права надає лише головний адміністратор', sqlerrm;
+  end;
+  -- комплект редагувати може (kits.edit), а місце в списку напряму — ні
+  update public.kits set archived = archived where id = 'bbbbbbbb-0000-0000-0000-000000000034';
+  begin
+    update public.kits set sort_order = 1 where id = 'bbbbbbbb-0000-0000-0000-000000000034';
+    raise exception 'sort_order комплекту напряму змінив %', v_who;
+  exception when insufficient_privilege then null;
+  end;
   begin
     perform public.set_nav_order(array['kits', 'stock']);
     raise exception 'порядок меню змінив %', v_who;
@@ -1192,6 +1266,7 @@ reset role;
 do $$ begin
   assert (select o.items = (select jsonb_agg(jsonb_build_array(id, sort_order) order by id) from public.items)
              and o.cats = s.category_order and o.nav = s.nav_order
+             and o.kits = (select jsonb_agg(jsonb_build_array(id, sort_order) order by id) from public.kits)
             from ord_fixed o, public.app_settings s), 'відмова щось змінила';
 end $$;
 -- заблокований порядку меню не бачить (як і решти налаштувань)
@@ -1210,6 +1285,10 @@ do $$ begin
   perform public.set_nav_order(array['kits', 'stock', 'orders']);
   perform public.set_category_order(array['Мотори', 'Кабелі']);
   perform public.set_item_order(array['aaaaaaaa-0000-0000-0000-000000000033'::uuid, 'aaaaaaaa-0000-0000-0000-000000000031'::uuid]);
+  perform public.set_kit_order(array['bbbbbbbb-0000-0000-0000-000000000034'::uuid, 'bbbbbbbb-0000-0000-0000-000000000032'::uuid]);
+  assert (select array_agg(id order by sort_order) from public.kits
+           where id in ('bbbbbbbb-0000-0000-0000-000000000032', 'bbbbbbbb-0000-0000-0000-000000000034'))
+       = array['bbbbbbbb-0000-0000-0000-000000000034'::uuid, 'bbbbbbbb-0000-0000-0000-000000000032'::uuid];
   assert (select nav_order from public.app_settings) = array['kits', 'stock', 'orders'];
   assert (select category_order from public.app_settings) = array['Мотори', 'Кабелі'];
   assert (select array_agg(id order by sort_order) from public.items
@@ -1222,6 +1301,11 @@ do $$ begin
   begin
     perform public.set_item_order('{}');
     raise exception 'anon викликав set_item_order';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.set_kit_order('{}');
+    raise exception 'anon викликав set_kit_order';
   exception when insufficient_privilege then null;
   end;
   begin

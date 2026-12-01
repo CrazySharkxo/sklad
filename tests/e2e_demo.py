@@ -1086,13 +1086,14 @@ def main() -> int:
               () => api.setNavOrder(['stock', 'kits']),
               () => api.setItemOrder(before.items.map((i) => i.id).reverse()),
               () => api.setCategoryOrder(['Яяя']),
+              () => api.setKitOrder(before.kits.map((k) => k.id).reverse()),
             ]) { try { await f(); out.push('ok'); } catch (e) { out.push(e.message); } }
             const d = JSON.parse(localStorage.getItem('sklad-demo-v1'));
             const same = JSON.stringify(d.items.map((i) => [i.id, i.sort_order])) === JSON.stringify(before.items.map((i) => [i.id, i.sort_order]))
-              && JSON.stringify(d.settings) === JSON.stringify(before.settings);
+              && JSON.stringify(d.settings) === JSON.stringify(before.settings) && JSON.stringify(d.kits) === JSON.stringify(before.kits);
             return { out, users: Object.keys(d.users).length, roles: d.roles.length, owner: d.owner, same };
         }""", petro)
-        assert denied["out"] == ["Права надає лише головний адміністратор"] * 11, denied
+        assert denied["out"] == ["Права надає лише головний адміністратор"] * 12, denied
         assert denied["users"] == 2 and denied["roles"] == 7 and denied["owner"] == petro and denied["same"], denied
 
         # --- демо-дані, збережені до появи головного й нових ролей: з'являються самі, видалена роль не вертається ---
@@ -1324,6 +1325,152 @@ def main() -> int:
         assert no_hscroll()
         expect(page.locator(".toast")).to_have_count(0, timeout=15000)  # сповіщення не має закривати знімок
         page.screenshot(path=str(SHOTS / "40_kit_plan.png"), full_page=True)
+
+        # --- порядок комплектів: режим «Порядок», стрілка, перетягування, збереження ---
+        page.goto(url + "#/kits")
+        ktitles = lambda: page.locator("main .list .row-title").all_inner_texts()
+        expect(page.locator("main a.row")).to_have_count(4)
+        k = ktitles()
+        assert k == ['Дрон 7"', "Камера у зборі", "Камера без карти", "ПЛ дрон"], k  # новий комплект — у кінець, а не за назвою
+        expect(page.locator("#top [data-order]")).to_have_text("Порядок")
+        page.locator("[data-order]").click()
+        expect(page.locator("#top h1")).to_have_text("Комплекти — порядок")
+        expect(page.locator("#top a[href='#/kit-edit/new']")).to_have_count(0)
+        expect(page.locator(".sort-row")).to_have_count(4)
+        expect(page.locator("main a.row")).to_have_count(0)
+        assert ktitles() == k, ktitles()
+        expect(page.locator(".sort-row .row-meta").first).to_have_text("4 компонент(ів)")
+        # дотик до рядка в режимі картку не відкриває
+        page.locator(".sort-row .row-title").first.click()
+        page.locator(".sort-row .row-meta").nth(1).click()
+        expect(page.locator("#top h1")).to_have_text("Комплекти — порядок")
+        assert page.url.endswith("#/kits"), page.url
+        assert page.locator(".sort-row [data-grip]").first.evaluate("(g) => getComputedStyle(g).touchAction") == "none"
+        # стрілка ▼ на першому рядку
+        expect(page.locator(".sort-row").first.locator("[data-mv='-1']")).to_be_disabled()
+        expect(page.locator(".sort-row").last.locator("[data-mv='1']")).to_be_disabled()
+        page.locator(".sort-row").first.locator("[data-mv='1']").click()
+        k = [k[1], k[0]] + k[2:]
+        assert ktitles() == k, ktitles()
+        expect(page.locator(".sort-row").first.locator("[data-mv='-1']")).to_be_disabled()
+        expect(page.locator(".sort-row").nth(1).locator("[data-mv='-1']")).to_be_enabled()
+        # перетягування мишею: останній комплект — на самий верх
+        expect(page.locator(".toast")).to_have_count(0, timeout=15000)  # сповіщення не має закривати знімок
+        gx, gy = center(page.locator(".sort-row").last.locator("[data-grip]"))
+        top_row = page.locator(".sort-row").first.bounding_box()
+        page.mouse.move(gx, gy)
+        page.mouse.down()
+        page.mouse.move(gx, top_row["y"] + 6, steps=15)
+        expect(page.locator(".sort-row.dragging")).to_have_count(1)
+        expect(page.locator(".sort-row.dragging .row-title")).to_have_text(k[-1])
+        page.screenshot(path=str(SHOTS / "50_kits_reorder.png"))
+        page.mouse.up()
+        expect(page.locator(".dragging")).to_have_count(0)
+        k = [k[-1]] + k[:-1]
+        assert ktitles() == k, ktitles()
+        expect(page.locator("#top h1")).to_have_text("Комплекти — порядок")  # відпускання після перетягування нічого не відкрило
+        expect(page.locator(".toast")).to_have_count(0)
+        # «Готово»: звичайний список у новому порядку, дотик знову відкриває картку
+        page.locator("[data-done]").click()
+        expect(page.locator("#top h1")).to_have_text("Комплекти")
+        expect(page.locator("main a.row")).to_have_count(4)
+        expect(page.locator("#top a[href='#/kit-edit/new']")).to_have_count(1)
+        assert ktitles() == k, ktitles()
+        page.locator("main a.row").first.click()
+        expect(page.locator("#top h1")).to_have_text(k[0])
+        # порядок зберігся після перезавантаження; той самий — у списку «Додати комплект…» у замовленні
+        page.goto(url + "#/kits")
+        page.reload()
+        expect(page.locator("main a.row")).to_have_count(4)
+        assert ktitles() == k, ktitles()
+        kits_saved = "JSON.parse(localStorage.getItem('sklad-demo-v1')).kits.slice().sort((a, b) => a.sort_order - b.sort_order).map((x) => [x.name, x.sort_order])"
+        assert page.evaluate(kits_saved) == [[n, i + 1] for i, n in enumerate(k)], page.evaluate(kits_saved)
+        page.goto(url + "#/order-edit/new")
+        assert page.locator("#kit option").all_inner_texts()[1:] == k, page.locator("#kit option").all_inner_texts()
+        # пішли з екрана в режимі «Порядок» — повернулись у звичайний список
+        page.goto(url + "#/kits")
+        page.locator("[data-order]").click()
+        expect(page.locator(".sort-row")).to_have_count(4)
+        page.goto(url + "#/journal")
+        page.goto(url + "#/kits")
+        expect(page.locator("main a.row")).to_have_count(4)
+        expect(page.locator(".sort-row")).to_have_count(0)
+        # архівний комплект у режимі не показується і свого місця не втрачає
+        page.evaluate("""(name) => {
+            const d = JSON.parse(localStorage.getItem('sklad-demo-v1'));
+            d.kits.find((x) => x.name === name).archived = true;
+            localStorage.setItem('sklad-demo-v1', JSON.stringify(d));
+        }""", k[1])
+        page.reload()
+        expect(page.locator("main a.row")).to_have_count(3)
+        page.locator("[data-order]").click()
+        expect(page.locator(".sort-row")).to_have_count(3)
+        page.locator(".sort-row").last.locator("[data-mv='-1']").click()
+        assert ktitles() == [k[0], k[3], k[2]], ktitles()
+        k = [k[0], k[1], k[3], k[2]]  # архівний k[1] лишився другим
+        page.locator("[data-done]").click()
+        page.evaluate("""() => {
+            const d = JSON.parse(localStorage.getItem('sklad-demo-v1'));
+            for (const x of d.kits) x.archived = false;
+            localStorage.setItem('sklad-demo-v1', JSON.stringify(d));
+        }""")
+        page.reload()
+        expect(page.locator("main a.row")).to_have_count(4)
+        assert ktitles() == k, ktitles()
+        # порядок комплектів — лише в головного: ні «лише перегляд», ні людина з правом «Зміна» комплектів,
+        # ні інший адміністратор кнопки не мають; список у всіх у збереженому порядку; в обхід кнопки — відмова
+        as_who = """([role, owner]) => {
+            const d = JSON.parse(localStorage.getItem('sklad-demo-v1'));
+            const me = '00000000-0000-0000-0000-00000000demo';
+            const was = [d.roles.find((r) => r.id === d.users[me].role_id).name, d.owner];
+            d.users[me].role_id = d.roles.find((r) => r.name === role).id;
+            d.owner = owner === 'other' ? Object.keys(d.users).find((id) => id !== me) : owner;
+            localStorage.setItem('sklad-demo-v1', JSON.stringify(d));
+            return was;
+        }"""
+        me_was = None
+        for role, owner, can_edit in (("Лише перегляд", "other", False), ("Старший користувач", "other", True), ("Адміністратор", "other", True)):
+            was = page.evaluate(as_who, [role, owner])
+            me_was = me_was or was
+            page.reload()
+            expect(page.locator("main a.row")).to_have_count(4)
+            assert ktitles() == k, (role, ktitles())
+            expect(page.locator("[data-order]")).to_have_count(0)
+            expect(page.locator("#top a[href='#/kit-edit/new']")).to_have_count(1 if can_edit else 0)
+            refused = page.evaluate("""async () => {
+                const { api } = await import('./js/api.js');
+                const d = JSON.parse(localStorage.getItem('sklad-demo-v1'));
+                try { await api.setKitOrder(d.kits.map((x) => x.id).reverse()); return 'ok'; } catch (e) { return e.message; }
+            }""")
+            assert refused == "Права надає лише головний адміністратор", (role, refused)
+            assert page.evaluate(kits_saved) == [[n, i + 1] for i, n in enumerate(k)], role
+        assert me_was[0] == "Адміністратор" and me_was[1] == "00000000-0000-0000-0000-00000000demo", me_was
+        page.evaluate(as_who, me_was)
+        page.reload()
+        expect(page.locator("[data-order]")).to_have_count(1)
+        # демо-дані, збережені до появи порядку комплектів: стають за назвою, як було досі
+        page.evaluate("""() => {
+            const d = JSON.parse(localStorage.getItem('sklad-demo-v1'));
+            for (const x of d.kits) delete x.sort_order;
+            localStorage.setItem('sklad-demo-v1', JSON.stringify(d));
+        }""")
+        page.reload()
+        expect(page.locator("main a.row")).to_have_count(4)
+        assert ktitles() == sorted(k), ktitles()
+        assert page.evaluate(kits_saved) == [[n, i + 1] for i, n in enumerate(sorted(k))], page.evaluate(kits_saved)
+        # один комплект упорядковувати ні з чим — кнопки немає (перевіряється на копії даних, без збереження)
+        assert page.evaluate("""async () => {
+            const { state } = await import('./js/core.js');
+            const all = state.kits;
+            state.kits = all.slice(0, 1);
+            location.hash = '#/journal';
+            await new Promise((r) => setTimeout(r, 150));
+            location.hash = '#/kits';
+            await new Promise((r) => setTimeout(r, 150));
+            const n = document.querySelectorAll('#top [data-order]').length;
+            state.kits = all;
+            return n;
+        }""") == 0
 
         # список замовлень веде на екран нестачі
         page.goto(url + "#/orders")

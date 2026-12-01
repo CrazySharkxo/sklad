@@ -8,7 +8,7 @@ import {
   hydratePhotos, thumb, comboInput, userName, ICON_SCAN, ICON_PLUS, trashRow, bindTrash, trashNote, TRASH_EMPTY, can,
   reservedOf, freeQty, reservingOrders, applyItemOrder, applyCategoryOrder, canOrder,
 } from '../core.js';
-import { sortable, commitOrder, afterDrag, ICON_GRIP } from '../sortable.js';
+import { sortable, commitOrder, afterDrag, orderHint, sortRow, ICON_GRIP } from '../sortable.js';
 
 // пошук і фільтр запамʼятовуються в межах сесії
 const ui = { q: '', cat: '', low: false, archived: false, trash: false, order: false, catsOpen: false };
@@ -175,8 +175,7 @@ function viewStockOrder(ctx) {
   const all = activeItems().filter((i) => !ui.cat || i.category === ui.cat);
   const list = all.slice(0, ORDER_LIMIT);
   ctx.main.innerHTML = `
-    <p class="muted small order-hint">Тягніть за ${ICON_GRIP} або натискайте стрілки. Порядок зберігається одразу й однаковий у всіх.
-      ${cats.length ? 'Натисніть категорію, щоб упорядкувати позиції всередині неї.' : ''}</p>
+    ${orderHint(cats.length ? 'Натисніть категорію, щоб упорядкувати позиції всередині неї.' : '')}
     <div class="chips sorting" id="chips">
       <button class="chip${ui.cat ? '' : ' on'}" data-cat="">Усі</button>
       ${cats.map((c) => `<span class="chip sort-chip${ui.cat === c ? ' on' : ''}" data-cat="${esc(c)}" data-sort>
@@ -185,16 +184,9 @@ function viewStockOrder(ctx) {
         <button type="button" class="chip-mv" data-mv="1" aria-label="Правіше: ${esc(c)}">▶</button>
       </span>`).join('')}
     </div>
-    <div id="list" class="list">${list.map((i) => `
-      <div class="row sort-row${i.archived ? ' archived' : ''}" data-id="${i.id}" data-sort>
-        <span class="grip" data-grip title="Перетягнути">${ICON_GRIP}</span>
-        <div class="row-main">
-          <div class="row-title">${esc(i.name)}</div>
-          <div class="row-meta">${[i.code, i.category, i.location].filter(Boolean).map(esc).join(' · ') || '&nbsp;'}</div>
-        </div>
-        <button type="button" class="icon-btn" data-mv="-1" aria-label="Вище: ${esc(i.name)}">▲</button>
-        <button type="button" class="icon-btn" data-mv="1" aria-label="Нижче: ${esc(i.name)}">▼</button>
-      </div>`).join('')}${all.length > list.length ? `<div class="muted center pad">Показано ${list.length} з ${all.length} — решту впорядкуйте в межах категорій</div>` : ''}
+    <div id="list" class="list">${list.map((i) => sortRow({
+    id: i.id, name: i.name, cls: i.archived ? ' archived' : '', meta: [i.code, i.category, i.location].filter(Boolean).map(esc).join(' · '),
+  })).join('')}${all.length > list.length ? `<div class="muted center pad">Показано ${list.length} з ${all.length} — решту впорядкуйте в межах категорій</div>` : ''}
     </div>`;
   const chipsEl = ctx.main.querySelector('#chips');
   const listEl = ctx.main.querySelector('#list');

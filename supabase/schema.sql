@@ -285,6 +285,33 @@ create trigger items_sort_new before insert on public.items
   for each row execute function public.item_sort_new();
 
 -- ---------------------------------------------------------------------
+--  Порядок комплектів у «Комплектах» — так само спільний для всіх. Міняє його
+--  лише set_kit_order() (лише головний адміністратор); новий комплект стає в
+--  кінець. Наявні комплекти отримують місця за назвою — так список сортувався
+--  досі; повторний запуск чіпає лише ті, що ще без місця.
+-- ---------------------------------------------------------------------
+alter table public.kits add column if not exists sort_order integer;
+update public.kits k set sort_order = s.n
+  from (select id,
+               coalesce((select max(sort_order) from public.kits), 0)
+                 + row_number() over (order by name, created_at, id) as n
+          from public.kits where sort_order is null) s
+ where k.id = s.id;
+alter table public.kits alter column sort_order set not null;
+
+create or replace function public.kit_sort_new()
+returns trigger language plpgsql set search_path = public as $$
+begin
+  if new.sort_order is null then
+    new.sort_order := coalesce((select max(sort_order) from public.kits), 0) + 1;
+  end if;
+  return new;
+end $$;
+drop trigger if exists kits_sort_new on public.kits;
+create trigger kits_sort_new before insert on public.kits
+  for each row execute function public.kit_sort_new();
+
+-- ---------------------------------------------------------------------
 --  Серійні номери готових виробів: у замовленні на N штук — N виробів,
 --  кожен зі своїм номером (друкується на QR-етикетці, скан відкриває
 --  замовлення), відмітками «зібрано» і «протестовано».
@@ -1026,6 +1053,39 @@ begin
   update public.items i set sort_order = f.n
     from fin f
    where i.id = f.id and i.sort_order <> f.n;
+end $$;
+
+-- p_ids — комплекти в новому порядку; та сама семантика, що в set_item_order:
+-- названі переставляються між собою в межах тих місць, які займали, решта
+-- (архівні, щойно додані кимось іншим) лишається де була; місця — 1..N.
+create or replace function public.set_kit_order(p_ids uuid[])
+returns void
+language plpgsql
+set search_path = public
+as $$
+begin
+  perform public.require_owner();
+  if (select count(*) <> count(distinct x) from unnest(p_ids) x) then
+    raise exception 'Комплект у порядку повторюється';
+  end if;
+  lock table public.kits in share row exclusive mode;
+  with cur as (
+         select id, row_number() over (order by sort_order, name, id) as rn from public.kits),
+       want as (
+         select c.id, row_number() over (order by u.ord) as k
+           from unnest(p_ids) with ordinality u(id, ord)
+           join cur c on c.id = u.id),
+       slot as (
+         select c.rn, row_number() over (order by c.rn) as k
+           from cur c join want w on w.id = c.id),
+       fin as (
+         select c.id, coalesce(s.rn, c.rn)::integer as n
+           from cur c
+           left join want w on w.id = c.id
+           left join slot s on s.k = w.k)
+  update public.kits t set sort_order = f.n
+    from fin f
+   where t.id = f.id and t.sort_order <> f.n;
 end $$;
 
 -- p_names — усі кнопки категорій у новому порядку (порожні й повтори відкидаються)
@@ -1974,7 +2034,12 @@ revoke insert, update on public.items, public.profiles from authenticated;
 grant select, delete on public.items to authenticated;
 grant insert (id, name, code, category, unit, location, min_qty, note, photo_path, archived) on public.items to authenticated;
 grant update (name, code, category, unit, location, min_qty, note, photo_path, archived) on public.items to authenticated;
-grant select, insert, update, delete on public.kits, public.kit_components to authenticated;
+-- комплекти: місце в списку (sort_order) клієнт напряму не пише — лише set_kit_order
+revoke insert, update on public.kits from authenticated;
+grant select, delete on public.kits to authenticated;
+grant insert (id, name, note, photo_path, archived) on public.kits to authenticated;
+grant update (name, note, photo_path, archived) on public.kits to authenticated;
+grant select, insert, update, delete on public.kit_components to authenticated;
 grant select on public.profiles to authenticated;
 grant update (display_name) on public.profiles to authenticated;
 revoke all on public.roles from anon;
@@ -2029,6 +2094,7 @@ alter function public.restore_order(uuid) security definer;
 alter function public.purge_order(uuid) security definer;
 alter function public.purge_trash() security definer;
 alter function public.set_item_order(uuid[]) security definer;
+alter function public.set_kit_order(uuid[]) security definer;
 alter function public.set_category_order(text[]) security definer;
 alter function public.set_nav_order(text[]) security definer;
 revoke execute on function public.post_operation(text, jsonb, text, text, uuid, numeric, uuid, uuid) from public, anon;
@@ -2044,6 +2110,7 @@ revoke execute on function public.restore_order(uuid) from public, anon;
 revoke execute on function public.purge_order(uuid) from public, anon;
 revoke execute on function public.purge_trash() from public, anon;
 revoke execute on function public.set_item_order(uuid[]) from public, anon;
+revoke execute on function public.set_kit_order(uuid[]) from public, anon;
 revoke execute on function public.set_category_order(text[]) from public, anon;
 revoke execute on function public.set_nav_order(text[]) from public, anon;
 grant  execute on function public.post_operation(text, jsonb, text, text, uuid, numeric, uuid, uuid) to authenticated;
@@ -2059,6 +2126,7 @@ grant  execute on function public.restore_order(uuid) to authenticated;
 grant  execute on function public.purge_order(uuid) to authenticated;
 grant  execute on function public.purge_trash() to authenticated;
 grant  execute on function public.set_item_order(uuid[]) to authenticated;
+grant  execute on function public.set_kit_order(uuid[]) to authenticated;
 grant  execute on function public.set_category_order(text[]) to authenticated;
 grant  execute on function public.set_nav_order(text[]) to authenticated;
 revoke execute on function public.ship_order(uuid, numeric, date, text, jsonb, uuid[]) from public, anon;

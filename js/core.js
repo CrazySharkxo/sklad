@@ -1,5 +1,5 @@
 // Спільний стан і компоненти, якими користуються всі екрани
-import { api, isDemo, TRASH_DAYS, sortItems, permuteItems, attachExtras } from './api.js';
+import { api, isDemo, TRASH_DAYS, sortItems, permuteItems, sortKits, permuteKits, attachExtras } from './api.js';
 import { esc, fmtQty, fmtDate, norm, round, toast, confirmDialog } from './util.js';
 import { scanCode } from './scanner.js';
 import { applyPendingTo } from './outbox.js';
@@ -99,7 +99,7 @@ export const can = (p) => state.perms.has('admin') || state.perms.has(p);
 // На базі зі старою схемою головного ще немає як поняття — тоді, як раніше, будь-який адміністратор.
 export const isOwner = (id) => !!id && state.owner === id;
 export const canManageUsers = () => can('admin') && (state.owner === undefined || state.owner === state.me);
-// Порядок меню, позицій і категорій теж міняє лише головний (на старій схемі — будь-який адміністратор)
+// Порядок меню, позицій, категорій і комплектів теж міняє лише головний (на старій схемі — будь-який адміністратор)
 export const canOrder = canManageUsers;
 export const roleName = (id) => state.roles.find((r) => r.id === id)?.name || 'без ролі';
 
@@ -231,6 +231,16 @@ export function applyItemOrder(ids) {
   return () => {
     for (const [i, place] of snap.places) i.sort_order = place;
     state.items = snap.items;
+  };
+}
+// ids — комплекти в новому порядку (видимі; архівні лишаються на своїх місцях)
+export function applyKitOrder(ids) {
+  const snap = { kits: state.kits, places: state.kits.map((k) => [k, k.sort_order]) };
+  permuteKits(state.kits, ids);
+  state.kits = sortKits(state.kits.slice());
+  return () => {
+    for (const [k, place] of snap.places) k.sort_order = place;
+    state.kits = snap.kits;
   };
 }
 export function applyCategoryOrder(names) {

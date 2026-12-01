@@ -1,19 +1,34 @@
 // Комплекти (специфікації): «1 виріб = N компонентів», видача списує все разом
 import { api } from '../api.js';
 import { esc, fmtQty, parseNum, round, toast, confirmDialog, compressImage, downloadXlsx, todayIso } from '../util.js';
-import { state, go, reloadData, itemPicker, kitCapacity, componentCapacity, freeQty, hydratePhotos, thumb, ICON_PLUS, can } from '../core.js';
+import { state, go, reloadData, itemPicker, kitCapacity, componentCapacity, freeQty, hydratePhotos, thumb, ICON_PLUS, can, canOrder, applyKitOrder } from '../core.js';
+import { sortable, commitOrder, afterDrag, orderHint, sortRow } from '../sortable.js';
 import { printTable } from '../print.js';
 import { postOrQueue } from '../outbox.js';
 
+// режим «Порядок» діє лише на екрані комплектів: пішли з нього — вимкнувся
+const ui = { order: false };
+addEventListener('hashchange', () => { if (location.hash !== '#/kits') ui.order = false; });
+const kitMeta = (k) => `${k.components.length} компонент(ів)${k.note ? ' · ' + esc(k.note) : ''}`;
+
 export function viewKits(ctx) {
-  ctx.header({ title: 'Комплекти', actions: can('kits.edit') ? `<a class="btn primary sm" href="#/kit-edit/new">${ICON_PLUS}<span>Комплект</span></a>` : '' });
+  // зміни від інших не перемальовують екран під пальцем — лише після відпускання
+  if (afterDrag('kits', () => viewKits(ctx))) return;
   const kits = state.kits.filter((k) => !k.archived);
+  // порядок комплектів міняє лише головний адміністратор
+  if (!canOrder() || kits.length < 2) ui.order = false;
+  if (ui.order) { viewKitsOrder(ctx, kits); return; }
+  ctx.header({
+    title: 'Комплекти',
+    actions: `${canOrder() && kits.length > 1 ? '<button class="btn ghost sm" data-order>Порядок</button>' : ''}
+      ${can('kits.edit') ? `<a class="btn primary sm" href="#/kit-edit/new">${ICON_PLUS}<span>Комплект</span></a>` : ''}`,
+  });
   ctx.main.innerHTML = kits.length ? `<div class="list">${kits.map((k) => {
     const cap = kitCapacity(k);
     return `<a class="row" href="#/kit/${k.id}">
       ${thumb(k.photo_path)}
       <div class="row-main"><div class="row-title">${esc(k.name)}</div>
-        <div class="row-meta">${k.components.length} компонент(ів)${k.note ? ' · ' + esc(k.note) : ''}</div></div>
+        <div class="row-meta">${kitMeta(k)}</div></div>
       <div class="row-qty${cap === 0 ? ' low' : ''}"><b>${cap}</b><small>можна видати</small></div>
     </a>`;
   }).join('')}</div>` : `<div class="empty-state">
@@ -21,6 +36,32 @@ export function viewKits(ctx) {
       <p>Видача комплекту одним рухом списує всі компоненти, а тут видно, скільки виробів можна зібрати із залишків.</p>
       ${can('kits.edit') ? '<p><a class="btn primary" href="#/kit-edit/new">Створити комплект</a></p>' : ''}</div>`;
   hydratePhotos(ctx.main);
+  ctx.headerEl.querySelector('[data-order]')?.addEventListener('click', () => { ui.order = true; viewKits(ctx); });
+}
+
+// Режим «Порядок», як у «Залишках»: комплекти перетягуються за ручку або пересуваються
+// стрілками (js/sortable.js). Порядок спільний для всіх і діє всюди, де комплекти показано
+// списком; міняє його лише головний адміністратор; зберігається після кожного відпускання;
+// дотик до рядка картку не відкриває.
+function viewKitsOrder(ctx, kits) {
+  ctx.header({ title: 'Комплекти — порядок', actions: '<button class="btn primary sm" data-done>Готово</button>' });
+  ctx.main.innerHTML = `${orderHint()}
+    <div id="list" class="list">${kits.map((k) => sortRow({ id: k.id, name: k.name, meta: kitMeta(k) })).join('')}</div>`;
+  const listEl = ctx.main.querySelector('#list');
+  const redraw = () => {
+    if (!ctx.alive()) return;
+    const y = window.scrollY;
+    viewKits(ctx);
+    window.scrollTo(0, y);
+  };
+  sortable(listEl, {
+    cancel: redraw,
+    drop: () => {
+      const ids = [...listEl.querySelectorAll('[data-sort]')].map((r) => r.dataset.id);
+      commitOrder(() => applyKitOrder(ids), () => api.setKitOrder(ids), redraw);
+    },
+  });
+  ctx.headerEl.querySelector('[data-done]').addEventListener('click', () => { ui.order = false; viewKits(ctx); });
 }
 
 // «Скільки зібрати?» — останнє значення для кожного комплекту, доки програму не закрили
