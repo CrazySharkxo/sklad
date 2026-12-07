@@ -93,6 +93,14 @@ create table if not exists public.operations (
   cancelled_by  uuid references auth.users(id) on delete set null
 );
 create index if not exists operations_created_idx on public.operations (created_at desc);
+-- спосіб оплати надходження: 'cash' (налічка), 'card' (безнал); null — початковий залишок і старі записи
+alter table public.operations
+  add column if not exists payment_method text;
+alter table public.operations
+  drop constraint if exists operations_payment_method_check;
+alter table public.operations
+  add constraint operations_payment_method_check
+  check (payment_method in ('cash', 'card') or payment_method is null);
 
 create table if not exists public.movements (
   id            bigint generated always as identity primary key,
@@ -458,7 +466,11 @@ drop view if exists public.stock;
 create view public.stock with (security_invoker = true) as
 select i.*,
        coalesce(sum(m.qty) filter (where o.cancelled_at is null), 0)::numeric as qty,
-       coalesce(r.reserved, 0)::numeric as reserved
+       coalesce(r.reserved, 0)::numeric as reserved,
+       -- куплено: сума надходжень за весь час (не залишок); без скасованих, без початкового
+       -- залишку (payment_method null) і без інвентаризації (type = 'adjust')
+       coalesce(sum(m.qty) filter (where o.cancelled_at is null and o.type = 'in' and o.payment_method = 'cash'), 0)::numeric as purchased_cash,
+       coalesce(sum(m.qty) filter (where o.cancelled_at is null and o.type = 'in' and o.payment_method = 'card'), 0)::numeric as purchased_card
 from public.items i
 left join public.movements    m on m.item_id = i.id
 left join public.operations   o on o.id = m.operation_id
@@ -750,6 +762,7 @@ $$;
 -- старі версії з іншою кількістю аргументів: інакше лишилося б кілька функцій з одним імʼям
 drop function if exists public.post_operation(text, jsonb, text, text, uuid, numeric);
 drop function if exists public.post_operation(text, jsonb, text, text, uuid, numeric, uuid);
+drop function if exists public.post_operation(text, jsonb, text, text, uuid, numeric, uuid, uuid);
 
 create or replace function public.post_operation(
   p_type          text,
@@ -759,7 +772,8 @@ create or replace function public.post_operation(
   p_kit_id        uuid default null,
   p_kit_qty       numeric default null,
   p_order_id      uuid default null,
-  p_op_id         uuid default null
+  p_op_id         uuid default null,
+  p_payment_method text default null
 ) returns uuid
 language plpgsql
 set search_path = public
@@ -781,6 +795,12 @@ begin
   perform public.require('ops.edit');
   if p_type not in ('in', 'out', 'adjust', 'kit_out') then
     raise exception 'Невідомий тип операції: %', p_type;
+  end if;
+  if p_payment_method is not null and p_payment_method not in ('cash', 'card') then
+    raise exception 'Невідомий спосіб оплати: %', p_payment_method;
+  end if;
+  if p_payment_method is not null and p_type <> 'in' then
+    raise exception 'Спосіб оплати вказується лише для надходження';
   end if;
   if p_op_id is not null then
     select id into v_op from public.operations where id = p_op_id;
@@ -816,11 +836,11 @@ begin
    where id in (select (e->>'item_id')::uuid from jsonb_array_elements(v_lines) e)
    order by id for update;
 
-  insert into public.operations (id, type, comment, counterparty, kit_id, kit_qty, order_id)
+  insert into public.operations (id, type, comment, counterparty, kit_id, kit_qty, order_id, payment_method)
   values (coalesce(p_op_id, gen_random_uuid()), p_type, coalesce(p_comment, ''), coalesce(p_counterparty, ''),
           case when p_type = 'kit_out' then p_kit_id end,
           case when p_type = 'kit_out' then p_kit_qty end,
-          p_order_id)
+          p_order_id, p_payment_method)
   returning id into v_op;
 
   -- однакові позиції в документі зводимо в один рядок
@@ -876,6 +896,36 @@ begin
   end if;
 
   return v_op;
+end $$;
+
+-- ---------------------------------------------------------------------
+--  Зміна оплати вже проведеного надходження (налічка / безнал). Кількості не чіпає:
+--  рухів не створює, лише operations.payment_method. Для старих записів (null) — «не вказано».
+-- ---------------------------------------------------------------------
+create or replace function public.set_operation_payment(p_operation_id uuid, p_payment_method text)
+returns void
+language plpgsql
+set search_path = public
+as $$
+declare
+  v_type text;
+  v_del  timestamptz;
+begin
+  perform public.require('ops.edit');
+  if p_payment_method is not null and p_payment_method not in ('cash', 'card') then
+    raise exception 'Невідомий спосіб оплати: %', p_payment_method;
+  end if;
+  select type, cancelled_at into v_type, v_del from public.operations where id = p_operation_id for update;
+  if not found then
+    raise exception 'Операцію не знайдено';
+  end if;
+  if v_del is not null then
+    raise exception 'Операцію видалено — спершу відновіть її';
+  end if;
+  if v_type <> 'in' then
+    raise exception 'Спосіб оплати має лише надходження';
+  end if;
+  update public.operations set payment_method = p_payment_method where id = p_operation_id;
 end $$;
 
 -- ---------------------------------------------------------------------
@@ -2081,7 +2131,7 @@ grant select (id, org_name, app_url, backup_at, updated_at, category_order, nav_
 
 -- функції працюють від імені власника схеми (обходять revoke вище),
 -- але самі перевіряють auth.uid()
-alter function public.post_operation(text, jsonb, text, text, uuid, numeric, uuid, uuid) security definer;
+alter function public.post_operation(text, jsonb, text, text, uuid, numeric, uuid, uuid, text) security definer;
 alter function public.cancel_operation(uuid) security definer;
 alter function public.move_order(uuid, text, uuid, text) security definer;
 alter function public.delete_order(uuid) security definer;
@@ -2097,7 +2147,7 @@ alter function public.set_item_order(uuid[]) security definer;
 alter function public.set_kit_order(uuid[]) security definer;
 alter function public.set_category_order(text[]) security definer;
 alter function public.set_nav_order(text[]) security definer;
-revoke execute on function public.post_operation(text, jsonb, text, text, uuid, numeric, uuid, uuid) from public, anon;
+revoke execute on function public.post_operation(text, jsonb, text, text, uuid, numeric, uuid, uuid, text) from public, anon;
 revoke execute on function public.cancel_operation(uuid) from public, anon;
 revoke execute on function public.move_order(uuid, text, uuid, text) from public, anon;
 revoke execute on function public.delete_order(uuid) from public, anon;
@@ -2113,7 +2163,10 @@ revoke execute on function public.set_item_order(uuid[]) from public, anon;
 revoke execute on function public.set_kit_order(uuid[]) from public, anon;
 revoke execute on function public.set_category_order(text[]) from public, anon;
 revoke execute on function public.set_nav_order(text[]) from public, anon;
-grant  execute on function public.post_operation(text, jsonb, text, text, uuid, numeric, uuid, uuid) to authenticated;
+grant  execute on function public.post_operation(text, jsonb, text, text, uuid, numeric, uuid, uuid, text) to authenticated;
+alter function public.set_operation_payment(uuid, text) security definer;
+revoke execute on function public.set_operation_payment(uuid, text) from public, anon;
+grant  execute on function public.set_operation_payment(uuid, text) to authenticated;
 grant  execute on function public.cancel_operation(uuid) to authenticated;
 grant  execute on function public.move_order(uuid, text, uuid, text) to authenticated;
 grant  execute on function public.delete_order(uuid) to authenticated;

@@ -1972,4 +1972,37 @@ do $$ begin
   assert (select count(*) from pg_publication_tables where pubname = 'supabase_realtime') = 16;
 end $$;
 
+-- куплено за налічку / безнал: лише надходження з оплатою; початковий залишок (без оплати)
+-- і інвентаризація не рахуються; скасована операція виходить з сум; зміна оплати не чіпає кількості
+insert into public.items (id, name, unit) values ('aaaaaaaa-0000-0000-0000-0000000000a1', 'Оплата-тест', 'шт');
+set role authenticated;
+select set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', false);
+select public.post_operation('in', '[{"item_id":"aaaaaaaa-0000-0000-0000-0000000000a1","qty":4}]', 'налічка', 'Касир', null, null, null, null, 'cash');
+select public.post_operation('in', '[{"item_id":"aaaaaaaa-0000-0000-0000-0000000000a1","qty":6}]', 'безнал', 'Банк', null, null, null, null, 'card');
+select public.post_operation('in', '[{"item_id":"aaaaaaaa-0000-0000-0000-0000000000a1","qty":5}]', 'без оплати');
+select public.post_operation('adjust', '[{"item_id":"aaaaaaaa-0000-0000-0000-0000000000a1","qty":30}]', 'інвентаризація');
+select public.post_operation('out', '[{"item_id":"aaaaaaaa-0000-0000-0000-0000000000a1","qty":1}]', 'видаток');
+do $$ begin
+  assert (select qty from public.stock where id = 'aaaaaaaa-0000-0000-0000-0000000000a1') = 29, 'залишок після видатку';
+  assert (select purchased_cash from public.stock where id = 'aaaaaaaa-0000-0000-0000-0000000000a1') = 4, 'куплено за налічку';
+  assert (select purchased_card from public.stock where id = 'aaaaaaaa-0000-0000-0000-0000000000a1') = 6, 'куплено за безнал';
+  -- зміна оплати: 5 без оплати стають налічкою; кількості ті самі
+  perform public.set_operation_payment((select id from public.operations where comment = 'без оплати'), 'cash');
+  assert (select purchased_cash from public.stock where id = 'aaaaaaaa-0000-0000-0000-0000000000a1') = 9, 'після зміни оплати на налічку';
+  assert (select qty from public.stock where id = 'aaaaaaaa-0000-0000-0000-0000000000a1') = 29, 'зміна оплати не має змінювати залишок';
+  perform public.set_operation_payment((select id from public.operations where comment = 'безнал'), null);
+  assert (select purchased_card from public.stock where id = 'aaaaaaaa-0000-0000-0000-0000000000a1') = 0, 'знята оплата виходить із безналу';
+  perform public.cancel_operation((select id from public.operations where comment = 'налічка'));
+  assert (select purchased_cash from public.stock where id = 'aaaaaaaa-0000-0000-0000-0000000000a1') = 5, 'скасована не рахується';
+end $$;
+set role authenticated;
+do $$ declare v_failed boolean := false; begin
+  begin
+    perform public.set_operation_payment((select id from public.operations where comment = 'видаток'), 'cash');
+  exception when others then v_failed := true;
+  end;
+  assert v_failed, 'видаток не має приймати оплату';
+end $$;
+reset role;
+
 \echo ALL SCHEMA TESTS PASSED

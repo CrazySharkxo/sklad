@@ -171,6 +171,8 @@ export const isLow = (i) => i.min_qty > 0 && i.qty < i.min_qty;
 // резерв під активні замовлення і вільний залишок
 export const reservedOf = (i) => Number(i?.reserved) || 0;
 export const freeQty = (i) => round((i?.qty || 0) - reservedOf(i));
+// куплено за весь час за способом оплати (stock.purchased_cash / purchased_card); старі дані без полів — 0
+export const purchasedOf = (i, method) => Number(i?.[method === 'cash' ? 'purchased_cash' : 'purchased_card']) || 0;
 // видача готових виробів замовнику: скільки вже видано і скільки лишилось
 export const shippedQty = (o) => round((o.shipments || []).reduce((s, x) => s + x.qty, 0));
 export const shipLeft = (o) => Math.max(0, round(o.qty - shippedQty(o)));

@@ -54,6 +54,12 @@ export async function viewOp(ctx, type, query) {
     <form class="form card op-form ${type}" id="f" autocomplete="off">
       <div id="picker"></div>
       <div id="lines" class="lines"></div>
+      ${isIn ? `<div class="field"><span>Оплата</span>
+        <div class="seg" id="pay">
+          <label><input type="radio" name="pay" value="cash"> Налічка</label>
+          <label><input type="radio" name="pay" value="card"> Безнал</label>
+        </div>
+      </div>` : ''}
       <div class="grid2">
         <label class="field"><span>${isIn ? 'Постачальник / звідки' : 'Кому / для чого'}</span>
           <input name="counterparty" autocomplete="off" value="${esc(cpValue)}" placeholder="${isIn ? 'Напр. магазин, замовлення №' : 'Напр. екіпаж, збірка, ремонт'}"></label>
@@ -132,6 +138,9 @@ export async function viewOp(ctx, type, query) {
   f.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!lines.length) return toast('Додайте хоча б одну позицію', 'err');
+    // прихід завжди з оплатою: налічка або безнал (початковий залишок їх не має)
+    const payment_method = isIn ? f.querySelector('input[name=pay]:checked')?.value || null : null;
+    if (isIn && !payment_method) return toast('Оберіть спосіб оплати: налічка або безнал', 'err');
     const out = [];
     for (const l of lines) {
       const q = parseNum(l.qty);
@@ -142,7 +151,7 @@ export async function viewOp(ctx, type, query) {
     const btn = f.querySelector('#post');
     btn.disabled = true;
     try {
-      const r = await postOrQueue({ type, lines: out, counterparty: f.counterparty.value.trim(), comment: f.comment.value.trim(), order_id: order?.id || null });
+      const r = await postOrQueue({ type, lines: out, counterparty: f.counterparty.value.trim(), comment: f.comment.value.trim(), order_id: order?.id || null, payment_method });
       recentCounterparties = null;
       if (r.queued) toast('Немає інтернету — збережено на пристрої, відправиться з появою мережі', 'ok', 6000);
       else { await reloadData(); toast(isIn ? 'Прихід проведено' : 'Видаток проведено'); }

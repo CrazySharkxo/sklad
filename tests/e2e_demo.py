@@ -116,6 +116,7 @@ def main() -> int:
         page.locator(".line .qty").last.fill("2")
         page.locator("[name=counterparty]").fill("Магазин А")
         page.screenshot(path=str(SHOTS / "02_op_in.png"))
+        page.locator("#pay input[value=cash]").check()  # прихід потребує оплати: налічка або безнал
         page.locator("#post").click()
         assert "Прихід проведено" in toast_text()
         page.goto(url + "#/stock")
@@ -1524,6 +1525,7 @@ def main() -> int:
         pick.fill("ПЛ камера")
         pick.press("Enter")
         page.locator(".line .qty").last.fill("2")
+        page.locator("#pay input[value=cash]").check()  # прихід потребує оплати: налічка або безнал
         page.locator("#post").click()
         assert "Прихід проведено" in toast_text()
         page.goto(url + "#/shortage")
@@ -1747,6 +1749,7 @@ def main() -> int:
         pick.fill("ВЗ камера")
         pick.press("Enter")
         page.locator(".line .qty").last.fill("5")
+        page.locator("#pay input[value=cash]").check()  # прихід потребує оплати: налічка або безнал
         page.locator("#post").click()
         assert "Прихід проведено" in toast_text()
         page.goto(url + ship_hash)

@@ -443,11 +443,16 @@ class SupaApi {
 
   // ---------- операції ----------
   // op_id — id від клієнта (офлайн-черга): повтор тієї ж операції не створює дубля
-  async postOperation({ type, lines = [], comment = '', counterparty = '', kit_id = null, kit_qty = null, order_id = null, op_id = null }) {
+  // payment_method — 'cash' / 'card' для надходження; null для початкового залишку і решти операцій
+  async postOperation({ type, lines = [], comment = '', counterparty = '', kit_id = null, kit_qty = null, order_id = null, op_id = null, payment_method = null }) {
     return await this.q(this.sb.rpc('post_operation', {
       p_type: type, p_lines: lines, p_comment: comment, p_counterparty: counterparty,
-      p_kit_id: kit_id, p_kit_qty: kit_qty, p_order_id: order_id, p_op_id: op_id,
+      p_kit_id: kit_id, p_kit_qty: kit_qty, p_order_id: order_id, p_op_id: op_id, p_payment_method: payment_method,
     }));
+  }
+  // зміна оплати вже проведеного надходження; рухів і кількостей не створює
+  async setOperationPayment(id, payment_method) {
+    await this.q(this.sb.rpc('set_operation_payment', { p_operation_id: id, p_payment_method: payment_method }));
   }
   // «видалити» операцію = покласти в кошик (cancelled_at): залишки рахуються без неї
   async cancelOperation(id) { await this.q(this.sb.rpc('cancel_operation', { p_id: id })); }
@@ -631,6 +636,12 @@ class LocalApi {
   }
   qtyOf(d, itemId) {
     const live = new Set(d.operations.filter((o) => !o.cancelled_at).map((o) => o.id));
+    return round(d.movements.filter((m) => m.item_id === itemId && live.has(m.operation_id)).reduce((s, m) => s + m.qty, 0));
+  }
+  // куплено за способом оплати: надходження без скасованих (stock.purchased_* у schema.sql);
+  // початковий залишок (payment_method null) і інвентаризація (type adjust) сюди не входять
+  purchasedOf(d, itemId, method) {
+    const live = new Set(d.operations.filter((o) => !o.cancelled_at && o.type === 'in' && o.payment_method === method).map((o) => o.id));
     return round(d.movements.filter((m) => m.item_id === itemId && live.has(m.operation_id)).reduce((s, m) => s + m.qty, 0));
   }
 
@@ -1073,7 +1084,8 @@ class LocalApi {
 
   async items() {
     const d = this.load();
-    return sortItems(d.items.map((i) => ({ ...i, qty: this.qtyOf(d, i.id), reserved: this.reservedOf(d, i.id) })));
+    return sortItems(d.items.map((i) => ({ ...i, qty: this.qtyOf(d, i.id), reserved: this.reservedOf(d, i.id),
+      purchased_cash: this.purchasedOf(d, i.id, 'cash'), purchased_card: this.purchasedOf(d, i.id, 'card') })));
   }
   // порядок позицій, категорій і меню — лише головний адміністратор, як на сервері
   async setItemOrder(ids) {
@@ -1204,9 +1216,11 @@ class LocalApi {
     this.save(d);
   }
 
-  async postOperation({ type, lines = [], comment = '', counterparty = '', kit_id = null, kit_qty = null, order_id = null, op_id = null }) {
+  async postOperation({ type, lines = [], comment = '', counterparty = '', kit_id = null, kit_qty = null, order_id = null, op_id = null, payment_method = null }) {
     const d = this.load();
     if (!['in', 'out', 'adjust', 'kit_out'].includes(type)) throw new Error(`Невідомий тип операції: ${type}`);
+    if (payment_method !== null && !['cash', 'card'].includes(payment_method)) throw new Error(`Невідомий спосіб оплати: ${payment_method}`);
+    if (payment_method !== null && type !== 'in') throw new Error('Спосіб оплати вказується лише для надходження');
     if (op_id && d.operations.some((o) => o.id === op_id)) return op_id;  // повтор з офлайн-черги
     if (order_id && !d.orders.some((o) => o.id === order_id && !o.deleted_at)) throw new Error('Замовлення не знайдено (можливо, воно в кошику)');
     if (type === 'kit_out') {
@@ -1235,11 +1249,20 @@ class LocalApi {
     }
     if (!moves.length && type !== 'adjust') throw new Error('Немає що проводити');
     d.operations.push({ id: opId, type, comment, counterparty, kit_id: type === 'kit_out' ? kit_id : null,
-      kit_qty: type === 'kit_out' ? kit_qty : null, order_id: order_id || null,
+      kit_qty: type === 'kit_out' ? kit_qty : null, order_id: order_id || null, payment_method,
       created_at: now, created_by: DEMO_USER, cancelled_at: null, cancelled_by: null });
     d.movements.push(...moves);
     this.save(d);
     return opId;
+  }
+  async setOperationPayment(id, payment_method) {
+    const d = this.load();
+    const op = d.operations.find((o) => o.id === id);
+    if (!op || op.cancelled_at) throw new Error('Операцію не знайдено або її вже видалено');
+    if (op.type !== 'in') throw new Error('Спосіб оплати має лише надходження');
+    if (payment_method !== null && !['cash', 'card'].includes(payment_method)) throw new Error(`Невідомий спосіб оплати: ${payment_method}`);
+    op.payment_method = payment_method;
+    this.save(d);
   }
   async cancelOperation(id) {
     const d = this.load();

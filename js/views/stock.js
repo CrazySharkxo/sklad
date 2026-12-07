@@ -6,7 +6,7 @@ import { postOrQueue } from '../outbox.js';
 import {
   state, go, reloadData, activeItems, isLow, categories, locations, units, searchItems, findByCode, resolveCode,
   hydratePhotos, thumb, comboInput, userName, ICON_SCAN, ICON_PLUS, trashRow, bindTrash, trashNote, TRASH_EMPTY, can,
-  reservedOf, freeQty, reservingOrders, applyItemOrder, applyCategoryOrder, canOrder,
+  reservedOf, freeQty, purchasedOf, reservingOrders, applyItemOrder, applyCategoryOrder, canOrder,
 } from '../core.js';
 import { sortable, commitOrder, afterDrag, orderHint, sortRow, ICON_GRIP } from '../sortable.js';
 
@@ -85,6 +85,7 @@ export function viewStock(ctx) {
         </div>
         <div class="row-qty${isLow(i) ? ' low' : ''}${i.qty === 0 ? ' zero' : ''}">
           <b>${fmtQty(i.qty)}</b><small>${esc(i.unit)}</small>
+          <span class="purchased">налічка ${fmtQty(purchasedOf(i, 'cash'))} · безнал ${fmtQty(purchasedOf(i, 'card'))}</span>
           ${isLow(i) ? `<em>мін ${fmtQty(i.min_qty)}</em>` : reservedOf(i) ? `<em class="res">вільно ${fmtQty(freeQty(i))}</em>` : ''}
         </div>
       </a>`).join('') + (list.length > shown.length ? `<div class="muted center pad">Показано ${shown.length} з ${list.length} — уточніть пошук</div>` : '');
@@ -246,6 +247,8 @@ export async function viewItem(ctx, id) {
       <div class="item-info">
         <div class="big-qty${isLow(item) ? ' low' : ''}"><b>${fmtQty(item.qty)}</b> ${esc(item.unit)}
           ${reservedOf(item) ? `<span class="free">· вільно <b>${fmtQty(freeQty(item))}</b></span>` : ''}</div>
+        <div class="purchased">куплено за налічку: <b id="pur-cash">${fmtQty(purchasedOf(item, 'cash'))}</b> ${esc(item.unit)}</div>
+        <div class="purchased">куплено за безнал: <b id="pur-card">${fmtQty(purchasedOf(item, 'card'))}</b> ${esc(item.unit)}</div>
         ${isLow(item) ? `<div class="badge warn">Нижче мінімуму (${fmtQty(item.min_qty)}) — дозамовити ${fmtQty(item.min_qty - item.qty)}</div>` : ''}
         ${reservedOf(item) ? `<div class="badge res">Зарезервовано під замовлення: ${fmtQty(reservedOf(item))} ${esc(item.unit)} —
           ${reservingOrders(id).map((o) => `<a href="#/order/${o.id}">№${o.number}</a>`).join(', ')}</div>` : ''}
@@ -271,6 +274,9 @@ export async function viewItem(ctx, id) {
       <button class="btn ghost" data-label>Етикетка</button>
       ${can('stock.delete') ? '<button class="btn ghost del-btn" data-del>Видалити</button>' : ''}`}
     </div>
+    <h3>Надходження</h3>
+    <div class="muted small">Оплата вказується для всієї операції. Надходження без оплати не входять ні в налічку, ні в безнал.</div>
+    <div id="receipts" class="hist"><div class="muted pad">Завантаження…</div></div>
     <h3>Історія руху</h3>
     <div id="hist" class="hist"><div class="muted pad">Завантаження…</div></div>`;
   hydratePhotos(ctx.main);
@@ -305,6 +311,45 @@ export async function viewItem(ctx, id) {
         ${op?.cancelled_at ? '<div class="muted">операцію видалено</div>' : ''}</div>
       <b class="${qty > 0 ? 'pos' : 'neg'}">${fmtSigned(qty)}</b>
     </div>`).join('') : '<div class="muted pad">Руху ще не було</div>';
+
+  // надходження позиції: оплату можна вказати або змінити; кількості при цьому не міняються
+  const receipts = hist.filter(({ op }) => op?.type === 'in' && !op.cancelled_at);
+  const recEl = ctx.main.querySelector('#receipts');
+  recEl.innerHTML = receipts.length ? receipts.map(({ qty, op }) => `
+    <div class="hist-row" data-op="${op.id}">
+      <div><small class="muted">${fmtDate(op.created_at)}${op.counterparty ? ` · ${esc(op.counterparty)}` : ''}</small>
+        <div><b>${fmtQty(qty)}</b> ${esc(item.unit)}</div></div>
+      <select class="pay-sel" data-op="${op.id}" data-prev="${op.payment_method || ''}" aria-label="Оплата"${can('ops.edit') ? '' : ' disabled'}>
+        <option value="">не вказано</option>
+        <option value="cash"${op.payment_method === 'cash' ? ' selected' : ''}>Налічка</option>
+        <option value="card"${op.payment_method === 'card' ? ' selected' : ''}>Безнал</option>
+      </select>
+    </div>`).join('') : '<div class="muted pad">Надходжень ще не було</div>';
+  recEl.addEventListener('change', async (e) => {
+    const sel = e.target.closest('.pay-sel');
+    if (!sel) return;
+    const rec = receipts.find((r) => r.op.id === sel.dataset.op);
+    const prev = sel.dataset.prev;
+    const next = sel.value;
+    sel.disabled = true;
+    try {
+      await api.setOperationPayment(rec.op.id, next || null);
+      rec.op.payment_method = next || null;
+      sel.dataset.prev = next;
+      // кількості не змінилися — лише перерозподіл «куплено» між налічкою і безналом
+      const field = { cash: 'purchased_cash', card: 'purchased_card' };
+      if (field[prev]) item[field[prev]] = round(purchasedOf(item, prev) - rec.qty);
+      if (field[next]) item[field[next]] = round(purchasedOf(item, next) + rec.qty);
+      ctx.main.querySelector('#pur-cash').textContent = fmtQty(purchasedOf(item, 'cash'));
+      ctx.main.querySelector('#pur-card').textContent = fmtQty(purchasedOf(item, 'card'));
+      reloadData().catch(() => {});  // синхронізуємо список позицій і журнал з сервером
+    } catch (err) {
+      sel.value = prev;
+      toast(err.message, 'err', 8000);
+    } finally {
+      sel.disabled = !can('ops.edit');
+    }
+  });
 }
 
 // ------------------------------------------------------------------
