@@ -85,8 +85,11 @@ export function viewStock(ctx) {
         </div>
         <div class="row-qty${isLow(i) ? ' low' : ''}${i.qty === 0 ? ' zero' : ''}">
           <b>${fmtQty(i.qty)}</b><small>${esc(i.unit)}</small>
-          <span class="purchased">налічка ${fmtQty(purchasedOf(i, 'cash'))} · безнал ${fmtQty(purchasedOf(i, 'card'))}</span>
           ${isLow(i) ? `<em>мін ${fmtQty(i.min_qty)}</em>` : reservedOf(i) ? `<em class="res">вільно ${fmtQty(freeQty(i))}</em>` : ''}
+        </div>
+        <div class="pur-cols">
+          <div><small>налічка</small><b>${fmtQty(purchasedOf(i, 'cash'))}</b></div>
+          <div><small>безнал</small><b>${fmtQty(purchasedOf(i, 'card'))}</b></div>
         </div>
       </a>`).join('') + (list.length > shown.length ? `<div class="muted center pad">Показано ${shown.length} з ${list.length} — уточніть пошук</div>` : '');
     hydratePhotos(listEl);
