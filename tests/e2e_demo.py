@@ -122,6 +122,11 @@ def main() -> int:
         page.goto(url + "#/stock")
         assert stock_qty(page, "Мотор 2207") == "14", stock_qty(page, "Мотор 2207")
         assert stock_qty(page, "Камера") == "4"
+        # телефон: «налічка / безнал» — другим рядком картки і не забирають ширину в назви
+        row = page.locator(".row", has=page.locator(".row-title", has_text="Камера"))
+        expect(row.locator(".pur-cols b")).to_have_text(["4", "0"])
+        title, cols = row.locator(".row-title").bounding_box(), row.locator(".pur-cols").bounding_box()
+        assert title["width"] >= 200 and cols["y"] >= title["y"] + title["height"], (title, cols)
 
         # --- видаток понад залишок відхиляється з назвою позиції ---
         page.goto(url + "#/op/out")

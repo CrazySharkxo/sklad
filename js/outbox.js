@@ -3,8 +3,8 @@
 // мережа. Кожен запис має свій op_id — сервер (post_operation p_op_id) не створить
 // дубля, якщо відповідь загубилася і ми відправили те саме ще раз.
 import { api, isDemo } from './api.js';
-import { esc, fmtQty, fmtSigned, fmtDate, round, toast, confirmDialog, OP_TYPES } from './util.js';
-import { state, userName } from './core.js';
+import { esc, fmtQty, fmtSigned, fmtDate, round, toast, confirmDialog, OP_TYPES, PAY_METHODS } from './util.js';
+import { state, userName, purchasedOf } from './core.js';
 
 export const OUTBOX_EVENT = 'sklad:outbox';
 const KEY = 'sklad-outbox';
@@ -46,11 +46,16 @@ function linesOf(payload, qtyOf) {
   });
 }
 
-// застосувати один запис до набору позицій (мутує обʼєкти)
+// застосувати один запис до набору позицій (мутує обʼєкти);
+// прихід з оплатою додається і до «куплено», як у stock.purchased_* на сервері
 function applyTo(byId, payload) {
+  const { type, payment_method: pay } = payload;
+  const field = type === 'in' && PAY_METHODS[pay] ? `purchased_${pay}` : null;
   for (const { item_id, qty } of linesOf(payload, (id) => byId.get(id)?.qty || 0)) {
     const it = byId.get(item_id);
-    if (it) it.qty = round((it.qty || 0) + qty);
+    if (!it) continue;
+    it.qty = round((it.qty || 0) + qty);
+    if (field) it[field] = round(purchasedOf(it, pay) + qty);
   }
 }
 
@@ -171,6 +176,7 @@ export function viewOutbox(ctx) {
         <small class="muted">${fmtDate(r.created_at)} · ${esc(userName(state.me))}</small></div>
       ${kit ? `<div><b>${esc(kit.name)}</b> × ${fmtQty(r.payload.kit_qty)}</div>` : ''}
       ${r.payload.counterparty || r.payload.comment ? `<div class="op-note">${esc([r.payload.counterparty, r.payload.comment].filter(Boolean).join(' — '))}</div>` : ''}
+      ${r.payload.type === 'in' ? `<div class="op-note">Оплата: ${PAY_METHODS[r.payload.payment_method] || 'не вказано'}</div>` : ''}
       <div class="op-lines">${lines}</div>
       ${r.error ? `<p class="err-text">Сервер відхилив: ${esc(r.error)}</p>` : ''}
       <div class="op-foot">

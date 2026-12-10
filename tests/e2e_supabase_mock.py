@@ -42,6 +42,7 @@ import socketserver
 import sys
 import threading
 import time
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import sync_playwright, expect
 
@@ -87,6 +88,8 @@ def main() -> int:
     db.update(my_dep=None, perms=["admin"], deps2=False)
     # kit_order: чи є в базі kits.sort_order і set_kit_order (порядок комплектів)
     db.update(kits=[], kit_order=False)
+    # moves: рухи позиції, нові згори; None — сервер недоступний
+    db.update(moves=[])
 
     def no_fn(route, fn, arg):  # так PostgREST відповідає про функцію, якої немає в базі
         return route.fulfill(status=404, json={
@@ -230,10 +233,30 @@ def main() -> int:
             items.append(new)
             return route.fulfill(json={"id": new["id"]}, headers={"content-type": "application/vnd.pgrst.object+json"})
         if path.startswith("/rest/v1/rpc/post_operation"):
-            items[0]["qty"] = json.loads(req.post_data)["p_lines"][0]["qty"]
+            b = json.loads(req.post_data)
+            if b["p_payment_method"]:  # прихід з оплатою додається до залишку і до «куплено»
+                it = next(r for r in items if r["id"] == b["p_lines"][0]["item_id"])
+                for k in ("qty", f"purchased_{b['p_payment_method']}"):
+                    it[k] = it.get(k, 0) + b["p_lines"][0]["qty"]
+            else:
+                items[0]["qty"] = b["p_lines"][0]["qty"]
             return route.fulfill(json="bbbbbbbb-0000-0000-0000-000000000001")
+        if path.startswith("/rest/v1/rpc/set_operation_payment"):
+            b = json.loads(req.post_data)
+            next(m for m in db["moves"] if m["operation"]["id"] == b["p_operation_id"])["operation"]["payment_method"] = b["p_payment_method"]
+            return route.fulfill(status=204, body="")
         if path.startswith("/rest/v1/movements"):
-            return route.fulfill(json=[])
+            qs = parse_qs(urlsplit(path).query)
+            rows = db["moves"]
+            if rows is None:
+                return route.abort()
+            if "!inner" in qs["select"][0]:  # надходження: лише приходи без скасованих
+                if qs.get("operation.type") == ["eq.in"]:
+                    rows = [m for m in rows if m["operation"]["type"] == "in"]
+                if qs.get("operation.cancelled_at") == ["is.null"]:
+                    rows = [m for m in rows if not m["operation"]["cancelled_at"]]
+            start = int(qs.get("offset", ["0"])[0])
+            return route.fulfill(json=rows[start:start + int(qs["limit"][0])])
         return route.fulfill(status=404, json={"message": f"unmocked {path}"})
 
     errors = []
@@ -745,6 +768,69 @@ def main() -> int:
         assert "function public.can_view_order_id(p_order uuid)" in sql
         assert "dept_path" not in re.search(r"grant insert \((.*?)\) on public\.orders", sql).group(1)
         assert "dept_path" not in re.search(r"grant update \((.*?)\) on public\.orders", sql).group(1)
+
+        # ---------- прихід без мережі: «куплено» росте разом із залишком, після відправки — без подвоєння ----------
+        next(r for r in items if r["id"] == motor).update(qty=5, purchased_cash=3, purchased_card=1)
+        page.goto(url + "#/stock")
+        reload()
+        row = page.locator("#list a.row", has_text="Мотор")
+
+        def nums(qty, cash, card):
+            expect(row.locator(".row-qty b")).to_have_text(qty)
+            expect(row.locator(".pur-cols b")).to_have_text([cash, card])
+        nums("5", "3", "1")
+        n_posts = len(rpc_calls("post_operation"))
+        ctx.set_offline(True)
+        page.goto(url + f"#/op/in?item={motor}")
+        page.locator(".line .qty").fill("10")
+        page.locator("#pay input[value=cash]").check()
+        page.locator("#post").click()
+        expect(page.locator(".toast").last).to_contain_text("збережено на пристрої")
+        page.goto(url + "#/stock")
+        nums("15", "13", "1")
+        page.goto(url + "#/outbox")
+        expect(page.locator("#ob-list .op")).to_contain_text("Оплата: Налічка")
+        # прихід без оплати і видаток «куплено» не чіпають
+        calc = page.evaluate("""async () => {
+            const m = await import('./js/outbox.js');
+            const keep = localStorage.getItem('sklad-outbox');
+            const rec = (type, payment_method, qty) => ({ op_id: type + qty, payload: { type, payment_method, lines: [{ item_id: 'x', qty }] } });
+            localStorage.setItem('sklad-outbox', JSON.stringify([rec('in', null, 10), rec('in', undefined, 1), rec('out', null, 2), rec('in', 'card', 4)]));
+            const [x] = m.applyPendingTo([{ id: 'x', qty: 5, purchased_cash: 3 }]);
+            localStorage.setItem('sklad-outbox', keep);
+            return [x.qty, x.purchased_cash, x.purchased_card];
+        }""")
+        assert calc == [18, 3, 4], calc
+        ctx.set_offline(False)
+        expect(page.locator("#ob-list")).to_contain_text("Черга порожня")
+        page.goto(url + "#/stock")
+        nums("15", "13", "1")
+        reload()   # уже з сервера
+        nums("15", "13", "1")
+        assert len(rpc_calls("post_operation")) == n_posts + 1
+
+        # ---------- надходження: видно всі, навіть коли останні 300 рухів — самі видатки ----------
+        def move(n, kind, cancelled=None):
+            return {"qty": -1 if kind == "out" else 7, "operation": {
+                "id": f"eeeeeeee-0000-0000-0000-{n:012d}", "type": kind, "counterparty": f"Постачальник {n}.", "comment": "",
+                "payment_method": None, "created_at": "2026-12-01T10:00:00Z", "created_by": UID, "cancelled_at": cancelled}}
+        db["moves"] = ([move(n, "out") for n in range(1500, 1200, -1)] + [move(1200, "in", "2026-12-02T10:00:00Z")]
+                       + [move(n, "in") for n in range(1100, 0, -1)])
+        page.goto(url + f"#/item/{motor}")
+        expect(page.locator("#hist .hist-row")).to_have_count(300)
+        expect(page.locator("#receipts .pay-sel")).to_have_count(1100)   # понад сторінку в 1000 рядків, без скасованого
+        oldest = page.locator("#receipts .hist-row", has_text="Постачальник 1.")
+        oldest.locator(".pay-sel").select_option("card")
+        expect(page.locator("#pur-card")).to_have_text("8")
+        assert rpc_calls("set_operation_payment") == [{"p_operation_id": db["moves"][-1]["operation"]["id"], "p_payment_method": "card"}]
+        page.goto(url + "#/stock")
+        page.goto(url + f"#/item/{motor}")
+        expect(oldest.locator(".pay-sel")).to_have_value("card")
+        # без мережі — не «надходжень ще не було», а що їх не вдалося завантажити
+        page.goto(url + "#/stock")
+        db["moves"] = None
+        page.goto(url + f"#/item/{motor}")
+        expect(page.locator("#receipts")).to_have_text("Не вдалося завантажити надходження", timeout=20000)  # supabase-js сам повторює запит кілька секунд
 
         # імена параметрів у api.js збігаються з SQL
         for fn in ("ship_order", "cancel_order_shipment", "close_order_debt"):

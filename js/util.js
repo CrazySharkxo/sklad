@@ -45,6 +45,8 @@ export const OP_TYPES = {
   adjust: { label: 'Інвентаризація', cls: 'adj' },
   kit_out: { label: 'Видача комплекту', cls: 'kit' },
 };
+// спосіб оплати надходження (operations.payment_method)
+export const PAY_METHODS = { cash: 'Налічка', card: 'Безнал' };
 
 export const ORDER_STATUS = {
   new: { label: 'Нове', cls: 'st-new' },

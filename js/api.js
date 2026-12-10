@@ -483,6 +483,13 @@ class SupaApi {
       .select('qty, operation:operations(*)').eq('item_id', itemId).order('id', { ascending: false }).limit(300));
     return rows.map((r) => ({ qty: Number(r.qty), op: r.operation }));
   }
+  // усі надходження позиції без скасованих, нові згори — окремо від історії, бо та обрізана до 300 рухів
+  async itemReceipts(itemId) {
+    const rows = await this.all(() => this.sb.from('movements')
+      .select('qty, operation:operations!inner(*)').eq('item_id', itemId)
+      .eq('operation.type', 'in').is('operation.cancelled_at', null).order('id', { ascending: false }));
+    return rows.map((r) => ({ qty: Number(r.qty), op: r.operation }));
+  }
 
   subscribe(cb) {
     // підписка покриває всі таблиці з публікації supabase_realtime (див. schema.sql)
@@ -1323,6 +1330,9 @@ class LocalApi {
     const d = this.load();
     return d.movements.filter((m) => m.item_id === itemId).reverse()
       .map((m) => ({ qty: m.qty, op: d.operations.find((o) => o.id === m.operation_id) }));
+  }
+  async itemReceipts(itemId) {
+    return (await this.itemHistory(itemId)).filter(({ op }) => op?.type === 'in' && !op.cancelled_at);
   }
   subscribe(cb) { this.listeners.push(cb); }
 

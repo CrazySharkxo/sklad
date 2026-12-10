@@ -170,7 +170,7 @@ begin
   select * into b from mig_before;
   assert (select count(*) from public.items) = b.items and (select count(*) from public.movements) = b.moves, 'міграція загубила рядки';
   assert (select org_name from public.app_settings) = b.org, 'міграція зачепила налаштування';
-  assert (select jsonb_agg(to_jsonb(s) - 'sort_order' - 'updated_at' order by s.id) from public.stock s)
+  assert (select jsonb_agg(to_jsonb(s) - 'sort_order' - 'updated_at' - 'purchased_cash' - 'purchased_card' order by s.id) from public.stock s)
        = (select jsonb_agg(e - 'updated_at' order by e ->> 'id') from jsonb_array_elements(b.stock) e), 'міграція змінила позиції чи залишки';
   -- наявні позиції (разом з архівом і кошиком) — за назвою, місця 1..N
   assert (select array_agg(id order by sort_order) from public.items)

@@ -1974,9 +1974,9 @@ end $$;
 
 -- куплено за налічку / безнал: лише надходження з оплатою; початковий залишок (без оплати)
 -- і інвентаризація не рахуються; скасована операція виходить з сум; зміна оплати не чіпає кількості
+select set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', false);
 insert into public.items (id, name, unit) values ('aaaaaaaa-0000-0000-0000-0000000000a1', 'Оплата-тест', 'шт');
 set role authenticated;
-select set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', false);
 select public.post_operation('in', '[{"item_id":"aaaaaaaa-0000-0000-0000-0000000000a1","qty":4}]', 'налічка', 'Касир', null, null, null, null, 'cash');
 select public.post_operation('in', '[{"item_id":"aaaaaaaa-0000-0000-0000-0000000000a1","qty":6}]', 'безнал', 'Банк', null, null, null, null, 'card');
 select public.post_operation('in', '[{"item_id":"aaaaaaaa-0000-0000-0000-0000000000a1","qty":5}]', 'без оплати');

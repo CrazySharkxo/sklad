@@ -77,7 +77,7 @@ export function viewStock(ctx) {
     if (!list.length) { listEl.innerHTML = '<div class="empty-state"><p>Нічого не знайдено</p></div>'; return; }
     const shown = list.slice(0, 300);
     listEl.innerHTML = shown.map((i) => `
-      <a class="row${i.archived ? ' archived' : ''}" href="#/item/${i.id}">
+      <a class="row stock-row${i.archived ? ' archived' : ''}" href="#/item/${i.id}">
         ${thumb(i.photo_path)}
         <div class="row-main">
           <div class="row-title">${esc(i.name)}</div>
@@ -303,9 +303,12 @@ export async function viewItem(ctx, id) {
     } catch (err) { toast(err.message, 'err', 10000); }
   });
 
+  // елементи беремо до запитів: якщо картку тим часом перемалювали, пізня відповідь не потрапить у нову
+  const el = ctx.main.querySelector('#hist');
+  const recEl = ctx.main.querySelector('#receipts');
+  const receiptsReq = api.itemReceipts(id).catch(() => null);
   const hist = await api.itemHistory(id).catch((e) => { toast(e.message, 'err'); return []; });
   if (!ctx.alive()) return;
-  const el = ctx.main.querySelector('#hist');
   el.innerHTML = hist.length ? hist.map(({ qty, op }) => `
     <div class="hist-row${op?.cancelled_at ? ' cancelled' : ''}">
       <div><span class="tag ${OP_TYPES[op?.type]?.cls || ''}">${OP_TYPES[op?.type]?.label || ''}</span>
@@ -316,8 +319,9 @@ export async function viewItem(ctx, id) {
     </div>`).join('') : '<div class="muted pad">Руху ще не було</div>';
 
   // надходження позиції: оплату можна вказати або змінити; кількості при цьому не міняються
-  const receipts = hist.filter(({ op }) => op?.type === 'in' && !op.cancelled_at);
-  const recEl = ctx.main.querySelector('#receipts');
+  const receipts = await receiptsReq;
+  if (!ctx.alive()) return;
+  if (!receipts) { recEl.innerHTML = '<div class="muted pad">Не вдалося завантажити надходження</div>'; return; }
   recEl.innerHTML = receipts.length ? receipts.map(({ qty, op }) => `
     <div class="hist-row" data-op="${op.id}">
       <div><small class="muted">${fmtDate(op.created_at)}${op.counterparty ? ` · ${esc(op.counterparty)}` : ''}</small>
