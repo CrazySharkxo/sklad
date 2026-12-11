@@ -18,11 +18,11 @@ def main() -> int:
     data = pathlib.Path(tempfile.mkdtemp(prefix="sklad-pg-"))
     srv = pgserver.get_server(data, cleanup_mode="stop")
     try:
-        uri = srv.get_uri()
         # кожен прогін — у свіжій базі
         srv.psql("drop database if exists sklad_test;")
         srv.psql("create database sklad_test;")
-        uri = uri.rsplit("/", 1)[0] + "/sklad_test"
+        # адресу будує pgserver: на Windows — TCP, на Linux — сокет (host=… у параметрах)
+        uri = srv.get_uri("sklad_test")
         psql = str(BIN / ("psql.exe" if sys.platform == "win32" else "psql"))
         steps = [
             ROOT / "tests" / "supabase_stub.sql",

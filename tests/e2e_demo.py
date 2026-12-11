@@ -691,12 +691,15 @@ def main() -> int:
 
         # автопрокрутка: на низькому екрані перший рядок тягнемо до нижнього краю — сторінка їде сама
         page.set_viewport_size({"width": 400, "height": 420})
-        page.evaluate("window.scrollTo(0, 0)")
+        # перший рядок — угорі екрана, а не під нижнім меню: фішки категорій займають
+        # різну кількість рядків залежно від шрифтів системи (Windows / Linux)
+        page.locator(".sort-row").first.evaluate("el => window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 100)")
+        y0 = page.evaluate("window.scrollY")
         gx, gy = center(page.locator(".sort-row").first.locator("[data-grip]"))
         page.mouse.move(gx, gy)
         page.mouse.down()
         page.mouse.move(gx, 408, steps=10)
-        page.wait_for_function("window.scrollY > 40")
+        page.wait_for_function(f"window.scrollY > {y0} + 40")
         page.wait_for_function("window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2")
         last = page.locator(".sort-row").last.bounding_box()
         page.mouse.move(gx, last["y"] + last["height"] - 6, steps=5)

@@ -1,0 +1,81 @@
+# Тести на кожен пуш і pull request: схема на справжньому Postgres (pgserver),
+# повний цикл у браузері (демо-режим) і Supabase-режим з підміненим API.
+# Робоча база не потрібна й недосяжна: js/config.js замінюється порожнім,
+# а адреса робочого проєкту Supabase перенаправляється в нікуди.
+# Сайт (GitHub Pages з гілки main) цей workflow не блокує — лише показує падіння.
+name: Тести
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Відрізати робочу базу (порожній js/config.js, адреса — в нікуди)
+        run: |
+          host=$(grep -oE '[a-z0-9-]+\.supabase\.co' js/config.js | head -1 || true)
+          printf "export const SUPABASE_URL = '';\nexport const SUPABASE_ANON_KEY = '';\n" > js/config.js
+          if grep -qiE 'supabase\.co|sb_publishable|eyJ' js/config.js; then echo 'config.js не порожній'; exit 1; fi
+          if [ -n "$host" ]; then
+            echo "0.0.0.0 $host" | sudo tee -a /etc/hosts > /dev/null
+            if curl -sS --max-time 10 -o /dev/null "https://$host/"; then echo "робочий Supabase досяжний"; exit 1; fi
+          fi
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      # ті самі версії, що й при локальному запуску (README: pip install pgserver playwright)
+      - name: Залежності тестів
+        run: |
+          python -m pip install pgserver==0.1.4 playwright==1.65.3
+          python -m playwright install --with-deps msedge
+
+      # тести перевіряють, що написи вміщаються; без цього system-ui на Linux — широкий DejaVu Sans,
+      # а не Segoe UI (Windows) чи Roboto (Android), на яких програмою користуються
+      - name: Системний шрифт — Roboto, як на Android
+        run: |
+          sudo apt-get install -y --no-install-recommends fonts-roboto
+          mkdir -p ~/.config/fontconfig
+          cat > ~/.config/fontconfig/fonts.conf <<'EOF'
+          <?xml version="1.0"?>
+          <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+          <fontconfig>
+            <alias><family>sans-serif</family><prefer><family>Roboto</family></prefer></alias>
+            <alias><family>system-ui</family><prefer><family>Roboto</family></prefer></alias>
+          </fontconfig>
+          EOF
+          fc-cache -f > /dev/null
+          fc-match sans-serif | grep -q Roboto
+
+      - name: Схема (Postgres 16)
+        run: python tests/run_schema_test.py
+
+      - name: Демо-режим у браузері
+        if: ${{ !cancelled() }}
+        run: python tests/e2e_demo.py
+
+      - name: Supabase-режим з підміненим API
+        if: ${{ !cancelled() }}
+        run: python tests/e2e_supabase_mock.py
+
+      - name: Знімки екрана при падінні
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: shots
+          path: tests/shots/
+          if-no-files-found: ignore
+          retention-days: 7
