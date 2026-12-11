@@ -1,6 +1,6 @@
 // Друк документів через вікно друку браузера (там же — «Зберегти як PDF»):
 // накладні по операціях журналу, картка замовлення, QR-етикетки виробів.
-import { esc, fmtQty, fmtSigned, fmtDate, OP_TYPES, ORDER_STATUS, qrSvg } from './util.js';
+import { esc, fmtQty, fmtSigned, fmtDate, OP_TYPES, ORDER_STATUS, qrSvg, payLabel } from './util.js';
 import { state, userName, depName, shippedQty, shipLeft, openDebts } from './core.js';
 
 const orgName = () => state.settings?.org_name || 'Склад';
@@ -48,6 +48,7 @@ export function printOperation(op) {
     ['Тип', OP_TYPES[op.type]?.label || op.type],
     kit ? ['Комплект', `${kit.name} × ${fmtQty(op.kit_qty)}`] : null,
     op.counterparty ? [isIn ? 'Постачальник' : 'Кому / для чого', op.counterparty] : null,
+    payLabel(op) ? ['Оплата', payLabel(op)] : null,
     ord ? ['Замовлення', `№${ord.number} · ${ord.title}`] : null,
     op.comment ? ['Коментар', op.comment] : null,
     ['Провів', `${userName(op.created_by)}, ${fmtDate(op.created_at)}`],

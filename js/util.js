@@ -47,6 +47,8 @@ export const OP_TYPES = {
 };
 // спосіб оплати надходження (operations.payment_method)
 export const PAY_METHODS = { cash: 'Налічка', card: 'Безнал' };
+// підпис оплати операції: лише для приходу з оплатою, інакше порожньо
+export const payLabel = (op) => (op?.type === 'in' && PAY_METHODS[op.payment_method]) || '';
 
 export const ORDER_STATUS = {
   new: { label: 'Нове', cls: 'st-new' },
@@ -134,6 +136,33 @@ export function confirmDialog(text, { ok = 'Так', cancel = 'Скасуват�
     document.addEventListener('keydown', onKey);
     document.body.appendChild(wrap);
     wrap.querySelector('[data-r="1"]').focus();
+  });
+}
+
+// спосіб оплати приходу: 'cash' / 'card', null — без оплати (початковий залишок), undefined — скасовано.
+// Вибір лише явний: Enter нічого не обирає, фокус — на «Скасувати»
+export function payDialog(text) {
+  return new Promise((resolve) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'modal-wrap';
+    wrap.innerHTML = `<div class="modal small pay-dialog" role="dialog" aria-modal="true">
+      <p class="confirm-text"></p>
+      <div class="pay-choices">
+        ${Object.entries(PAY_METHODS).map(([k, label]) => `<button class="btn ghost" data-pay="${k}">${esc(label)}</button>`).join('')}
+        <button class="btn ghost" data-pay="">Без оплати (початковий залишок)</button>
+      </div>
+      <div class="modal-actions"><button class="btn ghost" data-cancel>Скасувати</button></div></div>`;
+    wrap.querySelector('.confirm-text').textContent = text;
+    const done = (v) => { wrap.remove(); document.removeEventListener('keydown', onKey); resolve(v); };
+    const onKey = (e) => { if (e.key === 'Escape') done(undefined); };
+    wrap.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-pay]');
+      if (b) done(b.dataset.pay || null);
+      else if (e.target.closest('[data-cancel]') || e.target === wrap) done(undefined);
+    });
+    document.addEventListener('keydown', onKey);
+    document.body.appendChild(wrap);
+    wrap.querySelector('[data-cancel]').focus();
   });
 }
 

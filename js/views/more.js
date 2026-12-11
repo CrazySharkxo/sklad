@@ -1,6 +1,6 @@
 // Дозамовити, етикетки, імпорт/експорт Excel, профіль
 import { api, isDemo } from '../api.js';
-import { esc, fmtQty, parseNum, norm, toast, confirmDialog, promptDialog, downloadXlsx, readSheet, todayIso } from '../util.js';
+import { esc, fmtQty, parseNum, norm, toast, confirmDialog, promptDialog, payDialog, downloadXlsx, readSheet, todayIso } from '../util.js';
 import { canManageUsers, canOrder, state, go, reloadData, activeItems, isLow, shortItems, searchItems, hydratePhotos, thumb, myDepartment, depName, can } from '../core.js';
 import { restSections, navOrdering, setNavOrdering, mountNavOrder, wide } from '../nav.js';
 import { ICON_GRIP } from '../sortable.js';
@@ -224,6 +224,10 @@ export function viewImport(ctx) {
       <div class="form-actions"><span class="grow"></span><button class="btn primary" id="go" ${rows.length ? '' : 'disabled'}>Імпортувати</button></div></div>`;
 
     pv.querySelector('#go').addEventListener('click', async (ev) => {
+      // кількість із файлу йде одним приходом — оплата одна на весь файл, обрана явно
+      const pay = rows.some((r) => r.qty > 0)
+        ? await payDialog('Кількість із файлу буде проведена одним приходом. Оберіть оплату для всього файлу:') : null;
+      if (pay === undefined) return;
       ev.target.disabled = true;
       ev.target.textContent = 'Імпорт…';
       const lines = [];
@@ -245,7 +249,7 @@ export function viewImport(ctx) {
           }
           if (r.qty > 0) lines.push({ item_id: id, qty: r.qty });
         }
-        if (lines.length) await api.postOperation({ type: 'in', lines, comment: `Імпорт з Excel: ${file.name}` });
+        if (lines.length) await api.postOperation({ type: 'in', lines, comment: `Імпорт з Excel: ${file.name}`, payment_method: pay });
         await reloadData();
         toast(`Імпортовано: ${rows.length} позицій`);
         go('#/stock');

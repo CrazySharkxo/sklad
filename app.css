@@ -451,6 +451,7 @@ h3 .count { font-weight: 600; margin-left: 6px; }
 .modal.small { max-width: 400px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .confirm-text { margin: 0; font-size: 16px; }
+.pay-choices { display: grid; gap: 8px; margin-top: 14px; }
 .modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
 .scan { padding: 14px; }
 .scan-view { position: relative; background: #000; border-radius: 12px; overflow: hidden; aspect-ratio: 4 / 3; }

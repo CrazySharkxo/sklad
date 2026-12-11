@@ -1,6 +1,6 @@
 // Прихід / видаток і журнал операцій
 import { api, TRASH_DAYS } from '../api.js';
-import { esc, fmtQty, fmtSigned, fmtDate, parseNum, round, toast, confirmDialog, OP_TYPES, downloadXlsx, todayIso } from '../util.js';
+import { esc, fmtQty, fmtSigned, fmtDate, parseNum, round, toast, confirmDialog, OP_TYPES, payLabel, downloadXlsx, todayIso } from '../util.js';
 import { state, go, reloadData, itemPicker, comboInput, userName, bindTrash, trashNote, TRASH_EMPTY, can, reservedOf, freeQty } from '../core.js';
 import { postOrQueue } from '../outbox.js';
 import { printOperation } from '../print.js';
@@ -194,6 +194,7 @@ function opCard(op, trash = false) {
     ${op.type === 'kit_out' ? `<div><b>${esc(kit?.name || 'Комплект')}</b> × ${fmtQty(op.kit_qty)}</div>` : ''}
     ${ord ? `<div><a href="#/order/${ord.id}">Замовлення №${ord.number} · ${esc(ord.title)}</a>${ord.deleted_at ? ' <small class="muted">(у кошику)</small>' : ''}</div>` : ''}
     ${op.counterparty || op.comment ? `<div class="op-note">${esc([op.counterparty, op.comment].filter(Boolean).join(' — '))}</div>` : ''}
+    ${payLabel(op) ? `<div class="op-note op-pay">Оплата: ${payLabel(op)}</div>` : ''}
     <div class="op-lines">${opLines(op)}</div>
     <div class="op-foot">${trash
       ? `<small class="muted grow">${trashNote(op.cancelled_at, op.cancelled_by)}</small>
@@ -293,16 +294,17 @@ export async function viewJournal(ctx) {
 export async function exportJournal() {
   try {
     const ops = await api.allOperations(jf);
-    const rows = [['Дата', 'Тип', 'Позиція', 'Код', 'Кількість', 'Од.', 'Контрагент', 'Коментар', 'Замовлення', 'Хто']];
+    // «Оплата» — останньою колонкою: решта стоять на звичних місцях
+    const rows = [['Дата', 'Тип', 'Позиція', 'Код', 'Кількість', 'Од.', 'Контрагент', 'Коментар', 'Замовлення', 'Хто', 'Оплата']];
     for (const op of ops.slice().reverse()) {
       const ord = anyOrder(op.order_id);
       for (const m of op.movements) {
         const it = state.byId.get(m.item_id);
         rows.push([fmtDate(op.created_at), OP_TYPES[op.type]?.label || op.type, it?.name || '', it?.code || '', m.qty, it?.unit || '',
-          op.counterparty, op.comment, ord ? `№${ord.number}` : '', userName(op.created_by)]);
+          op.counterparty, op.comment, ord ? `№${ord.number}` : '', userName(op.created_by), payLabel(op)]);
       }
     }
     const period = jf.from || jf.to ? `_${jf.from || '...'}_${jf.to || '...'}` : '';
-    downloadXlsx(`журнал${period}_${todayIso()}.xlsx`, [{ name: 'Журнал', rows, widths: [17, 16, 34, 16, 10, 7, 22, 30, 11, 14] }]);
+    downloadXlsx(`журнал${period}_${todayIso()}.xlsx`, [{ name: 'Журнал', rows, widths: [17, 16, 34, 16, 10, 7, 22, 30, 11, 14, 10] }]);
   } catch (e) { toast(e.message, 'err'); }
 }

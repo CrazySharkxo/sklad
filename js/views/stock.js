@@ -1,6 +1,6 @@
 // Залишки, картка позиції, створення/редагування позиції
 import { api, TRASH_DAYS } from '../api.js';
-import { esc, norm, fmtQty, fmtSigned, fmtDate, parseNum, round, compressImage, toast, confirmDialog, OP_TYPES, qrSvg, labelPayload } from '../util.js';
+import { esc, norm, fmtQty, fmtSigned, fmtDate, parseNum, round, compressImage, toast, confirmDialog, payDialog, OP_TYPES, qrSvg, labelPayload } from '../util.js';
 import { scanCode } from '../scanner.js';
 import { postOrQueue } from '../outbox.js';
 import {
@@ -448,12 +448,13 @@ export function viewItemEdit(ctx, id, query) {
     // така позиція вже є → не плодити дубль: кількість додається до наявної, фото лишається одне
     const twin = isNew && state.items.find((i) => norm(i.name) === norm(f.name.value));
     if (twin) {
-      const add = init > 0 ? `Додати ${fmtQty(init)} ${twin.unit} до неї?` : 'Відкрити її?';
-      if (!await confirmDialog(`Позиція «${twin.name}» вже є — на складі ${fmtQty(twin.qty)} ${twin.unit}. ${add}`,
-        { ok: init > 0 ? 'Додати до наявної' : 'Відкрити' })) return;
+      const about = `Позиція «${twin.name}» вже є — на складі ${fmtQty(twin.qty)} ${twin.unit}.`;
+      // кількість іде приходом на наявну — з явно обраною оплатою
+      const pay = init > 0 ? await payDialog(`${about} Додати ${fmtQty(init)} ${twin.unit} до неї? Оберіть оплату:`) : undefined;
+      if (init > 0 ? pay === undefined : !await confirmDialog(`${about} Відкрити її?`, { ok: 'Відкрити' })) return;
       btn.disabled = true;
       try {
-        if (init > 0) await api.postOperation({ type: 'in', lines: [{ item_id: twin.id, qty: init }], comment: 'Додано повторно' });
+        if (init > 0) await api.postOperation({ type: 'in', lines: [{ item_id: twin.id, qty: init }], comment: 'Додано повторно', payment_method: pay });
         const photo = !twin.photo_path && newPhoto ? await api.uploadPhoto(newPhoto) : twin.photo_path;
         if (photo !== twin.photo_path || twin.archived) await api.saveItem({ ...twin, photo_path: photo, archived: false });
         await reloadData();

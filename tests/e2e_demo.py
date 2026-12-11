@@ -7,6 +7,7 @@
 Основний екран — телефон 400×860; бічне меню перевіряється на другій сторінці 1280×800;
 вибір компонента комплекту зі списку — на 1900×1000.
 """
+import base64
 import functools
 import http.server
 import re
@@ -45,6 +46,14 @@ def DEMO_CONFIG(route):
 def stock_qty(page, name):
     row = page.locator(".row", has=page.locator(".row-title", has_text=name))
     return row.locator(".row-qty b").inner_text()
+
+
+# рядки аркуша Excel — читаємо тим самим SheetJS, що й програма (bytes — вміст .xlsx)
+def xlsx_rows(page, data, sheet):
+    return page.evaluate("""([b64, sheet]) => {
+        const wb = window.XLSX.read(b64, { type: 'base64' });
+        return window.XLSX.utils.sheet_to_json(wb.Sheets[sheet], { header: 1, defval: '' });
+    }""", [base64.b64encode(data).decode(), sheet])
 
 
 def main() -> int:
@@ -234,12 +243,42 @@ def main() -> int:
         dl.value.save_as(tpl)
         page.locator("#file").set_input_files(str(tpl))
         expect(page.locator("#preview")).to_contain_text("нових позицій 0, вже існуючих 2")
+        # кількість іде приходом: оплата одна на файл, лише явним вибором (Enter нічого не обирає)
         page.locator("#go").click()
+        expect(page.locator(".pay-dialog")).to_contain_text("для всього файлу")
+        page.keyboard.press("Enter")
+        expect(page.locator(".pay-dialog")).to_have_count(0)
+        expect(page.locator("#go")).to_have_text("Імпортувати")   # скасовано — нічого не проведено
+        page.locator("#go").click()
+        page.locator(".pay-dialog [data-pay='']").click()        # без оплати (початковий залишок)
         assert "Імпортовано" in toast_text()
         page.goto(url + "#/stock")
         assert stock_qty(page, "Мотор 2207 1750KV") == "39", stock_qty(page, "Мотор 2207 1750KV")  # 15 + 24 з шаблону
         expect(page.locator(".row", has_text="Дріт силіконовий 14AWG")).to_have_count(1)  # не задвоївся
         assert stock_qty(page, "Дріт силіконовий 14AWG") == "30,5"
+
+        # --- оплата в журналі, накладній, Excel журналу і резервної копії: лише в приході з оплатою ---
+        page.goto(url + "#/journal")
+        expect(page.locator(".op", has_text="Магазин А").locator(".op-pay")).to_have_text("Оплата: Налічка")
+        expect(page.locator(".op-pay")).to_have_count(1)   # імпорт без оплати, початковий залишок, видаток — без рядка
+        page.locator(".op", has_text="Магазин А").locator("[data-print]").click()
+        expect(page.locator("#print-area .doc-props")).to_contain_text("ОплатаНалічка")
+        page.locator(".op", has_text="Імпорт з Excel").locator("[data-print]").click()
+        expect(page.locator("#print-area .doc-props")).not_to_contain_text("Оплата")
+        with page.expect_download() as dl:
+            page.locator("#top [data-xls]").click()
+        jr = xlsx_rows(page, pathlib.Path(dl.value.path()).read_bytes(), "Журнал")
+        assert jr[0][-1] == "Оплата", jr[0]
+        pay_col = {(r[1], r[6]): r[-1] for r in jr[1:]}
+        assert pay_col[("Прихід", "Магазин А")] == "Налічка" and pay_col[("Прихід", "")] == "", pay_col
+        assert {v for (t, _), v in pay_col.items() if t != "Прихід"} == {""}, pay_col
+        br = page.evaluate("""async () => {
+            const { buildBackupFiles } = await import('./js/backup.js');
+            const wb = window.XLSX.read(await (await buildBackupFiles()).xlsx.arrayBuffer(), { type: 'array' });
+            return window.XLSX.utils.sheet_to_json(wb.Sheets['Журнал'], { header: 1, defval: '' });
+        }""")
+        assert br[0][-1] == "Оплата" and len(br[0]) == 12, br[0]
+        assert sorted(r[-1] for r in br[1:] if r[-1]) == ["Налічка", "Налічка"], br   # Магазин А: дві позиції
 
         # --- замовлення: свій відділ → прийом → чекліст → видача деталей → тест → повернення ---
         page.goto(url + "#/orders")
@@ -470,7 +509,10 @@ def main() -> int:
         f.locator("#save").click()
         expect(page.locator(".modal")).to_contain_text("Позиція «Дубль тест» вже є — на складі 100 шт. Додати 10 шт до неї?")
         page.screenshot(path=str(SHOTS / "27_duplicate.png"))
-        page.locator(".modal [data-r='1']").click()
+        page.locator(".pay-dialog [data-cancel]").click()           # без вибору оплати — нічого не проводиться
+        expect(page.locator("#f")).to_be_visible()
+        f.locator("#save").click()
+        page.locator(".pay-dialog [data-pay=card]").click()
         expect(page.locator(".toast", has_text="Додано 10 шт — разом 110")).to_be_visible()
         expect(page.locator(".big-qty b")).to_have_text("110")
         assert page.url == dup_url, (page.url, dup_url)  # картка наявної позиції
@@ -491,6 +533,7 @@ def main() -> int:
         assert stock_qty(page, "Дубль тест") == "110"
         page.goto(url + "#/journal")
         expect(page.locator(".op", has_text="Додано повторно")).to_have_count(1)
+        expect(page.locator(".op", has_text="Додано повторно").locator(".op-pay")).to_have_text("Оплата: Безнал")
 
         # --- редагування наявної позиції: поле кількості показує залишок і править його інвентаризацією ---
         page.goto(dup_url.replace("#/item/", "#/item-edit/"))

@@ -4,7 +4,7 @@
 //   downloadBackup  — ті самі файли на цей компʼютер
 //   viewBackups     — екран «Ще → Резервні копії»
 import { api, isDemo } from './api.js';
-import { esc, fmtDate, fmtQty, toast, confirmDialog, OP_TYPES, ORDER_STATUS } from './util.js';
+import { esc, fmtDate, fmtQty, toast, confirmDialog, OP_TYPES, ORDER_STATUS, payLabel } from './util.js';
 import { state, can } from './core.js';
 
 const FRESH_HOURS = 20;   // копія молодша за це — нову не робимо
@@ -75,7 +75,7 @@ function xlsxFromDump(t) {
       i.archived ? 'так' : '', i.deleted_at ? fmtDate(i.deleted_at) : '']);
   }
 
-  const journal = [['Дата', 'Тип', 'Позиція', 'Код', 'Кількість', 'Од.', 'Контрагент', 'Коментар', 'Замовлення №', 'Хто', 'Скасовано']];
+  const journal = [['Дата', 'Тип', 'Позиція', 'Код', 'Кількість', 'Од.', 'Контрагент', 'Коментар', 'Замовлення №', 'Хто', 'Скасовано', 'Оплата']];
   const ops = (t.operations || []).slice().sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
   const movesByOp = {};
   for (const m of t.movements || []) (movesByOp[m.operation_id] ||= []).push(m);
@@ -83,7 +83,7 @@ function xlsxFromDump(t) {
     const moves = movesByOp[op.id] || (op.movements || []);
     const base = [fmtDate(op.created_at), OP_TYPES[op.type]?.label || op.type];
     const tail = [op.counterparty || '', op.comment || '', op.order_id && orders[op.order_id] ? orders[op.order_id].number : '',
-      who[op.created_by] || '', op.cancelled_at ? fmtDate(op.cancelled_at) : ''];
+      who[op.created_by] || '', op.cancelled_at ? fmtDate(op.cancelled_at) : '', payLabel(op)];
     if (!moves.length) journal.push([...base, op.type === 'kit_out' ? `${kits[op.kit_id]?.name || 'комплект'} × ${fmtQty(op.kit_qty)}` : '', '', '', '', ...tail]);
     for (const m of moves) journal.push([...base, name(m.item_id), items[m.item_id]?.code || '', num(m.qty), items[m.item_id]?.unit || '', ...tail]);
   }
@@ -110,7 +110,7 @@ function xlsxFromDump(t) {
   const wb = window.XLSX.utils.book_new();
   for (const [title, rows, widths] of [
     ['Залишки', stock, [36, 16, 16, 16, 7, 10, 9, 9, 30, 7, 17]],
-    ['Журнал', journal, [17, 16, 34, 16, 10, 7, 22, 30, 12, 14, 17]],
+    ['Журнал', journal, [17, 16, 34, 16, 10, 7, 22, 30, 12, 14, 17, 10]],
     ['Замовлення', ordersRows, [6, 17, 34, 7, 22, 11, 17, 18, 50, 14, 17]],
     ['Вироби', units, [12, 30, 16, 9, 16, 17, 12, 16, 17, 30]],
     ['Комплекти', kitRows, [30, 34, 16, 10, 7]],
